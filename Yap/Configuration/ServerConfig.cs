@@ -9,9 +9,13 @@ public sealed class ServerConfig(IConfiguration configuration)
 {
     public string ProjectName => configuration["ChatSettings:ProjectName"] ?? "Yap";
     public bool WelcomePageEnabled => configuration.GetValue("ChatSettings:WelcomePageEnabled", true);
+    // Post-Cloudflare-test cleanup: once 5 MB same-origin TUS chunking is verified in production behind Cloudflare,
+    // remove UploadUrl here and in BootstrapEndpoints, AdminEndpoints, Program.cs (TusUpload CORS), TusEndpoints,
+    // appsettings.json, CONFIG_README.md, upload.js, sender.js, gif-picker.js, gif-library.js, and admin.js.
     public string UploadUrl => configuration["ChatSettings:UploadUrl"] ?? "";
     public string Ipv4BeaconUrl => configuration["ChatSettings:Ipv4BeaconUrl"] ?? "";
     public int MaxUploadSizeMB => configuration.GetValue("ChatSettings:MaxUploadSizeMB", 100);   // IB-32
+    public int MaxGifPackSizeMB => configuration.GetValue("ChatSettings:GifSettings:MaxPackSizeMB", 1024);
 
     // The system bot (AD-09). The welcome text has no default here: the admin's saved text comes before the configured
     // one, and SystemBotService keeps the default beside the other parts of the welcome DM, which appsettings cannot set.

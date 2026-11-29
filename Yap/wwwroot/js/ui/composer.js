@@ -151,8 +151,8 @@ export function Composer(root) {
     e.preventDefault();
     send();
   });
-  area.addEventListener('paste', e => {                                                    // IB-15
-    const picked = [...(e.clipboardData?.items ?? [])].filter(i => i.type.startsWith('image/') || i.type.startsWith('video/')).map(i => i.getAsFile()).filter(Boolean);
+  area.addEventListener('paste', e => {                                                    // IB-15, #21, #23
+    const picked = [...(e.clipboardData?.items ?? [])].filter(i => i.kind === 'file').map(i => i.getAsFile()).filter(Boolean);
     if (!picked.length) return;
     e.preventDefault();
     addFiles(picked);
@@ -282,7 +282,7 @@ export function Composer(root) {
     job.done.then(result => {
       if (recording === job) { recording = null; delete container.dataset.recording; }
       if (!result) return;
-      if (result.durationMs < 1000) { overlays.reason(container, 'Too short'); return; }   // a tap and a tap again (IB-69)
+      if (result.durationMs < 1000 || !result.blob?.size) { overlays.reason(container, 'Too short'); return; }   // a tap and a tap again, or an empty iOS Safari blob (IB-69, #6)
       sendVoice(result);
     });
   }
@@ -309,13 +309,13 @@ export function Composer(root) {
   }
 
   // A pick, a drop or a paste lands in the tray; nothing is uploaded before Send (IB-33).
+  // Connection state is checked only on send(), not here, so a brief SignalR reconnect never discards picked files (#25).
   function addFiles(picked) {
     if (!key) return;
     const maxMB = state.config?.maxUploadMB ?? 100;
     const { accepted, refused } = checkFiles(picked, maxMB, files.length);
     if (refused.length) warn(accepted.length ? `${accepted.length} of ${picked.length} files added` : 'No file added', refused.join('\n'));   // IB-35
     if (!accepted.length) return;
-    if (needsConnection([...files.map(f => f.file), ...accepted])) { overlays.reason(container, 'Needs a connection'); return; }
     files.push(...accepted.map(file => ({ file, url: URL.createObjectURL(file) })));
     renderTray();
   }
@@ -352,7 +352,7 @@ export function Composer(root) {
   container.addEventListener('dragover', e => { if (isFileDrag(e)) e.preventDefault(); });
   container.addEventListener('drop', e => {
     e.preventDefault(); dragDepth = 0; delete container.dataset.dragging;
-    const picked = [...(e.dataTransfer?.files ?? [])].filter(f => f.type.startsWith('image/') || f.type.startsWith('video/'));
+    const picked = [...(e.dataTransfer?.files ?? [])];
     if (picked.length) addFiles(picked);
   });
   document.addEventListener('dragover', e => e.preventDefault(), { signal });

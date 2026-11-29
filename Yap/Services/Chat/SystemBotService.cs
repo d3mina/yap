@@ -260,7 +260,7 @@ public class SystemBotService
     public async Task<string?> SetAvatarAsync(Stream image)
     {
         if (!_initialized || _userService.GetById(_botUserId) is not { } bot) return null;
-        var url = await _images.GenerateProfilePictureAsync(image, _botUserId);
+        var (url, _) = await _images.GenerateProfilePictureAsync(image, _botUserId);
         if (url is null) return null;
         _userService.UpdateProfile(_botUserId, bot.DisplayName, url, bot.Bio, bot.Country);
         return url;

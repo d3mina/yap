@@ -29,31 +29,40 @@ public sealed class VoiceService(ILogger<VoiceService> logger, GifFfmpegHelper f
     /// ffmpeg fails, when the file has no audio, or when it is longer than <see cref="MaxSeconds"/>; the output
     /// is removed in every failed case. The source is left to the caller.
     /// </summary>
-    public async Task<Result?> TranscodeAsync(string sourcePath, string outputPath, CancellationToken ct = default)
+    public async Task<(Result? Voice, string? Error)> TranscodeAsync(string sourcePath, string outputPath, CancellationToken ct = default)
     {
-        if (!IsAvailable) return null;
+        if (!IsAvailable) return (null, "Voice messages are unavailable on this server (ffmpeg missing)");
+        if (!File.Exists(sourcePath) || new FileInfo(sourcePath).Length == 0)
+            return (null, "Voice recording is empty");
 
         // -vn drops a video track a browser may have added; 48 kbps mono AAC is plenty for speech and makes a
-        // minute about 360 KB. -map_metadata -1: the recording's own tags carry nothing worth keeping.
-        var args = $"-hide_banner -nostats -y -i \"{sourcePath}\" -vn -map_metadata -1 " +
+        // minute about 360 KB. -t MaxSeconds trims recordings whose mobile JS timer drifted past 5:00 while
+        // backgrounded instead of deleting the whole note (#6). -map_metadata -1 strips container tags.
+        var args = $"-hide_banner -nostats -y -i \"{sourcePath}\" -t {MaxSeconds} -vn -map_metadata -1 " +
                    $"-ac 1 -ar 48000 -c:a aac -b:a 48k -movflags +faststart \"{outputPath}\"";
         var (exit, _, stderr) = await ffmpeg.LimitedAsync(() => ffmpeg.RunProcessAsync("ffmpeg", args, TranscodeTimeoutMs, ct), ct);
         if (exit != 0 || !File.Exists(outputPath))
         {
             logger.LogWarning("Voice transcode failed for {Source} (exit={Exit}): {Stderr}", sourcePath, exit, GifFfmpegHelper.TruncateTail(stderr));
             GifFfmpegHelper.TryDelete(outputPath);
-            return null;
+            return (null, "Voice recording contains no playable audio");
         }
 
         var probe = await ffmpeg.ProbeAsync(outputPath, ct);
         var seconds = probe?.DurationSeconds ?? 0;
-        if (probe is not { HasAudio: true } || seconds <= 0 || seconds * 1000 > MaxDurationMs)
+        if (probe is not { HasAudio: true } || seconds <= 0)
         {
-            logger.LogWarning("Voice message rejected after transcode: {Source}, {Seconds}s", sourcePath, seconds);
+            logger.LogWarning("Voice message has no audio after transcode: {Source}, {Seconds}s", sourcePath, seconds);
             GifFfmpegHelper.TryDelete(outputPath);
-            return null;
+            return (null, "Voice recording contains no audio");
         }
-        return new Result(outputPath, (int)Math.Round(seconds * 1000));
+        if (seconds * 1000 > MaxDurationMs)
+        {
+            logger.LogWarning("Voice message exceeded duration limit after transcode: {Source}, {Seconds}s", sourcePath, seconds);
+            GifFfmpegHelper.TryDelete(outputPath);
+            return (null, $"Voice message exceeds the {MaxSeconds / 60}-minute limit");
+        }
+        return (new Result(outputPath, (int)Math.Round(seconds * 1000)), null);
     }
 
     /// <summary>"0:07", "1:42": the length as the row and the notification show it.</summary>

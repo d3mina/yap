@@ -193,7 +193,8 @@ builder.Services.AddSingleton<CloudflareIps>();           // Cloudflare's ranges
 builder.Services.AddHostedService<CloudflareIpsRefresh>();
 builder.Services.AddHttpClient("Cloudflare", client => client.Timeout = TimeSpan.FromSeconds(15));
 
-// CORS for upload subdomain (tus uploads may come from a different origin)
+// CORS for upload subdomain (tus uploads may come from a different origin).
+// Post-Cloudflare-test cleanup: remove TusUpload CORS policy once same-origin chunking is verified (see ServerConfig.UploadUrl).
 builder.Services.AddCors(options =>
 {
     options.AddPolicy("TusUpload", policy =>
@@ -338,7 +339,9 @@ app.UseStaticFiles(new StaticFileOptions
 var uploadContentTypes = new Microsoft.AspNetCore.StaticFiles.FileExtensionContentTypeProvider(new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
 {
     [".jpg"] = "image/jpeg", [".jpeg"] = "image/jpeg", [".png"] = "image/png", [".gif"] = "image/gif", [".webp"] = "image/webp",
-    [".mp4"] = "video/mp4", [".webm"] = "video/webm", [".mov"] = "video/quicktime", [".avi"] = "video/x-msvideo", [".mkv"] = "video/x-matroska",
+    [".bmp"] = "image/bmp", [".tiff"] = "image/tiff", [".tif"] = "image/tiff",
+    [".mp4"] = "video/mp4", [".m4v"] = "video/mp4", [".webm"] = "video/webm", [".mov"] = "video/quicktime", [".avi"] = "video/x-msvideo", [".mkv"] = "video/x-matroska",
+    [".3gp"] = "video/3gpp", [".3g2"] = "video/3gpp2",
     [".m4a"] = "audio/mp4",   // voice messages (VoiceService)
 });
 app.UseStaticFiles(new StaticFileOptions

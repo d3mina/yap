@@ -309,17 +309,20 @@ export function GifPicker({ onSend, onUpload, onWarn }) {
     uploadInput.value = '';
     if (!file) return;
     if (state.connection !== 'connected') { overlays.reason(picker, 'Needs a connection'); return; }
-    if (file.size > 50 * 1024 * 1024) { onWarn("Couldn't send GIF", 'File is too large (max 50MB)'); return; }   // PK-38
+    const maxMB = state.config?.maxUploadMB ?? 100;
+    if (file.size === 0) { onWarn("Couldn't send GIF", 'File is empty'); return; }
+    if (file.size > maxMB * 1024 * 1024) { onWarn("Couldn't send GIF", `File is too large (max ${maxMB} MB)`); return; }   // PK-38, #24
     const send = onUpload();   // before the wait: the person may open another conversation during the upload
     setUploading(true);
     try {
-      const info = await uploadOne(file, state.config?.uploadUrl || '/api/tus', { kind: 'gif', target: 'user', folder: '' });   // favourited as unsorted, within the quota (PK-41, PK-42)
+      // Post-Cloudflare-test cleanup: uploadUrl + uploadToken fallbacks simplify to '/api/tus' once verified (ServerConfig.UploadUrl).
+      const info = await uploadOne(file, state.config?.uploadUrl || '/api/tus', { kind: 'gif', target: 'user', folder: '' }, { uploadToken: state.config?.uploadToken ?? null });
       if (info.type === 'error') { onWarn("Couldn't send GIF", info.error ?? 'Upload failed'); return; }
       if (info.type !== 'gif') { onWarn("Couldn't send GIF", 'Could not process this file as a GIF'); return; }
       send({ entryId: info.gifEntryId, preview: null, isImage: true, width: info.width, height: info.height, searchText: null });   // PK-41
       load('favorites'); load('recent');
-    } catch {
-      onWarn("Couldn't send GIF", 'Upload failed');
+    } catch (e) {
+      onWarn("Couldn't send GIF", e?.message || 'Upload failed');
     } finally {
       setUploading(false);
     }

@@ -45,13 +45,18 @@ public static class AccountEndpoints
         // Lax cookies are not sent on cross-site form posts, which is the protection a form upload needs here.
         account.MapPut("/avatar", async (IFormFile file, ClaimsPrincipal me, UserService users, ImageService images) =>
         {
-            if (file.Length is 0 or > MaxAvatarBytes || !file.ContentType.StartsWith("image/"))
-                return Results.Problem("Choose an image up to 10 MB", statusCode: 400);
+            if (file.Length == 0) return Results.Problem("File is empty", statusCode: 400);
+            if (file.Length > MaxAvatarBytes) return Results.Problem("Image is too large (max 10 MB)", statusCode: 400);
+            if (file.ContentType.Equals("image/svg+xml", StringComparison.OrdinalIgnoreCase)
+                || Path.GetExtension(file.FileName).Equals(".svg", StringComparison.OrdinalIgnoreCase))
+                return Results.Problem("SVG images are not supported for profile pictures", statusCode: 400);
+            if (!file.ContentType.StartsWith("image/", StringComparison.OrdinalIgnoreCase) && string.IsNullOrEmpty(Path.GetExtension(file.FileName)))
+                return Results.Problem("Unsupported image format", statusCode: 400);
             var user = users.GetById(me.Id());
             if (user is null) return Results.Unauthorized();
             await using var stream = file.OpenReadStream();
-            var url = await images.GenerateProfilePictureAsync(stream, user.Id);
-            if (url is null) return Results.Problem("Choose an image up to 10 MB", statusCode: 400);
+            var (url, avatarError) = await images.GenerateProfilePictureAsync(stream, user.Id);
+            if (url is null) return Results.Problem(avatarError ?? "Could not process this image", statusCode: 400);
             users.UpdateProfile(user.Id, user.DisplayName, url, user.Bio, user.Country);
             return Results.Ok(new { avatarUrl = url });
         }).DisableAntiforgery();

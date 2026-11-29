@@ -123,34 +123,31 @@ public class ImageService
 
     /// <summary>
     /// Generates only the medium (800px) thumbnail for fast initial display.
+    /// Returns false when the file cannot be decoded or encoded, so the upload endpoint never posts a 404 image.
     /// </summary>
-    public async Task GenerateMediumThumbnailAsync(string originalPath)
-    {
-        await GenerateSingleThumbnailAsync(originalPath, SizeMedium);
-    }
+    public Task<bool> GenerateMediumThumbnailAsync(string originalPath) =>
+        GenerateSingleThumbnailAsync(originalPath, SizeMedium);
 
     /// <summary>
     /// Generates only the large (1600px) thumbnail for lightbox.
     /// </summary>
-    public async Task GenerateLargeThumbnailAsync(string originalPath)
-    {
-        await GenerateSingleThumbnailAsync(originalPath, SizeLarge);
-    }
+    public Task<bool> GenerateLargeThumbnailAsync(string originalPath) =>
+        GenerateSingleThumbnailAsync(originalPath, SizeLarge);
 
-    private async Task GenerateSingleThumbnailAsync(string originalPath, int size)
+    private async Task<bool> GenerateSingleThumbnailAsync(string originalPath, int size)
     {
         try
         {
             var (directory, filename, originalExtension, skipResizing) = GetFileInfo(originalPath);
             var thumbPath = Path.Combine(directory, $"{filename}_{size}px.webp");
 
-            if (File.Exists(thumbPath)) return;
+            if (File.Exists(thumbPath)) return true;
 
             await Gate.WaitAsync();
             try
             {
                 var info = await Image.IdentifyAsync(originalPath);
-                if (WithinMaxPixels(info) is not { } options) return;   // the upload endpoint refuses these; this is the guard at the decode itself
+                if (WithinMaxPixels(info) is not { } options) return false;   // the upload endpoint refuses these; this is the guard at the decode itself
                 // An animation with more frames than the decode may read would loop over its first seconds only
                 // (54 frames at 1280 x 720), and the row and the viewer show nothing but the thumbnails. An animated
                 // WebP is already what a thumbnail is, a WebP that a browser plays frame by frame, so it stands in
@@ -160,7 +157,7 @@ public class ImageService
                 if (info.Metadata.DecodedImageFormat is WebpFormat && info.FrameMetadataCollection.Count > options.MaxFrames)
                 {
                     File.Copy(originalPath, thumbPath, overwrite: true);
-                    return;
+                    return true;
                 }
                 using var image = await Image.LoadAsync(options, originalPath);
                 image.Mutate(x => x.AutoOrient());
@@ -173,12 +170,14 @@ public class ImageService
                     try { File.Delete(thumbPath); } catch { }
                     throw;
                 }
+                return File.Exists(thumbPath) && new FileInfo(thumbPath).Length > 0;
             }
             finally { Gate.Release(); }
         }
         catch (Exception ex)
         {
             Console.WriteLine($"Failed to generate {size}px thumbnail for {originalPath}: {ex.Message}");
+            return false;
         }
     }
 
@@ -208,13 +207,18 @@ public class ImageService
     private static async Task SaveThumbnailAsync(Image image, string thumbPath, int size, string originalExtension, bool skipResizing)
     {
         var width = ThumbnailWidth(image.Width, image.Height, size, skipResizing);
-        if (width == image.Width)
+        // Ultra-tall images (e.g. 1x20000 or 2x40000) clamp width to 1 while height stays above MaxWebpSide (16383),
+        // which causes WebpEncoder to throw. Clamp both axes independently to [1, MaxWebpSide].
+        if (width == image.Width && image.Height <= MaxWebpSide)
         {
-            // Just convert to WebP without resizing
             await image.SaveAsync(thumbPath, WebpEncoder);
         }
         else
         {
+            var scale = Math.Min((double)width / image.Width, (double)MaxWebpSide / image.Height);
+            var targetWidth = Math.Clamp((int)Math.Round(image.Width * scale), 1, MaxWebpSide);
+            var targetHeight = Math.Clamp((int)Math.Round(image.Height * scale), 1, MaxWebpSide);
+
             // Use different resamplers based on original format:
             // - Lanczos3 for photos (jpg/webp) - smooth gradients
             // - Box for screenshots/graphics (png/gif) - preserves sharp edges
@@ -224,8 +228,8 @@ public class ImageService
 
             using var resized = image.Clone(x => x.Resize(new ResizeOptions
             {
-                Size = new Size(width, 0), // 0 = maintain aspect ratio
-                Mode = ResizeMode.Max,
+                Size = new Size(targetWidth, targetHeight),
+                Mode = ResizeMode.Stretch,
                 Sampler = sampler
             }));
 
@@ -265,10 +269,10 @@ public class ImageService
 
     /// <summary>
     /// Generates a profile picture thumbnail (128px square WebP).
-    /// Returns the URL path to the generated image.
-    /// Deletes any existing profile picture for this user.
+    /// Returns the URL path to the generated image, or an actionable error message on refusal.
+    /// Deletes any existing profile picture for this user only after validation passes.
     /// </summary>
-    public async Task<string?> GenerateProfilePictureAsync(Stream imageStream, Guid userId)
+    public async Task<(string? Url, string? Error)> GenerateProfilePictureAsync(Stream imageStream, Guid userId)
     {
         // Behind the gate of the uploads, for the same reason: this decodes up to MaxPixels whole (about 200 MB) for a
         // result of 128 px, and a person can send many pictures at once. Without the gate ten such requests held
@@ -276,25 +280,17 @@ public class ImageService
         await Gate.WaitAsync();
         try
         {
-            // Ensure profiles directory exists
             Directory.CreateDirectory(_profiles);
+
+            ImageInfo info;
+            try { info = await Image.IdentifyAsync(imageStream); }
+            catch (ImageFormatException) { return (null, "Unsupported or corrupted image format"); }
 
             // Before the old picture goes: a file that is refused here leaves the person's picture as it is.
             // The stream of a form file can be read twice.
-            if (WithinMaxPixels(await Image.IdentifyAsync(imageStream)) is not { } options) return null;
+            if (WithinMaxPixels(info) is not { } options)
+                return (null, $"Picture has too many pixels ({info.Width} x {info.Height}, max {MaxPixels / 1_000_000} megapixels)");
             imageStream.Position = 0;
-
-            // Delete existing profile picture if any
-            var existingFiles = Directory.GetFiles(_profiles, $"{userId}.*");
-            foreach (var file in existingFiles)
-            {
-                try { File.Delete(file); } catch { }
-            }
-
-            var outputPath = Path.Combine(_profiles, $"{userId}.webp");
-            // The file keeps one name per user and is overwritten in place. A browser keys its image cache on the
-            // whole URL, so the upload time in the query is what makes every open client fetch the new picture.
-            var urlPath = $"/uploads/profiles/{userId}.webp?v={DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()}";
 
             using var image = await Image.LoadAsync(options, imageStream);
             image.Mutate(x => x
@@ -306,14 +302,26 @@ public class ImageService
                     Position = AnchorPositionMode.Center
                 }));
 
+            // Delete existing profile picture only after the new one decoded cleanly.
+            var existingFiles = Directory.GetFiles(_profiles, $"{userId}.*");
+            foreach (var file in existingFiles)
+            {
+                try { File.Delete(file); } catch { }
+            }
+
+            var outputPath = Path.Combine(_profiles, $"{userId}.webp");
+            // The file keeps one name per user and is overwritten in place. A browser keys its image cache on the
+            // whole URL, so the upload time in the query is what makes every open client fetch the new picture.
+            var urlPath = $"/uploads/profiles/{userId}.webp?v={DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()}";
+
             await image.SaveAsync(outputPath, WebpEncoder);
 
-            return urlPath;
+            return (urlPath, null);
         }
         catch (Exception ex)
         {
             Console.WriteLine($"Failed to generate profile picture for user {userId}: {ex.Message}");
-            return null;
+            return (null, "Could not process this image");
         }
         finally { Gate.Release(); }
     }

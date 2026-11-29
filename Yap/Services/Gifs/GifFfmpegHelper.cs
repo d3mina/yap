@@ -82,7 +82,7 @@ public class GifFfmpegHelper
         // regardless of the -show_entries order, so a flat parser misses the video codec on a
         // video-only file (no audio stream after the video stream).
         var args = $"-v error -show_entries " +
-                   $"stream=codec_type,codec_name,width,height:format=duration " +
+                   $"stream=codec_type,codec_name,width,height,disposition:format=duration " +
                    $"-of json \"{filePath}\"";
 
         var (exitCode, stdout, _) = await RunProcessAsync("ffprobe", args, ProbeTimeoutMs, ct);
@@ -112,6 +112,12 @@ public class GifFfmpegHelper
                     }
                     else if (codecType == "video")
                     {
+                        var attachedPic = stream.TryGetProperty("disposition", out var disp)
+                                          && disp.TryGetProperty("attached_pic", out var ap)
+                                          && ap.ValueKind == JsonValueKind.Number
+                                          && ap.GetInt32() == 1;
+                        if (attachedPic) continue;
+
                         if (videoCodec == null && stream.TryGetProperty("codec_name", out var cnEl) && cnEl.ValueKind == JsonValueKind.String)
                             videoCodec = cnEl.GetString();
                         if (width == 0 && stream.TryGetProperty("width", out var wEl) && wEl.TryGetInt32(out var w))

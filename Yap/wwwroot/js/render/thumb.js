@@ -3,8 +3,10 @@
 
 import { el } from './dom.js';
 
+const VIDEO_EXT = /\.(mp4|m4v|webm|mov|avi|mkv|3gp|3g2)$/i;
+
 export function fileThumb(file, url) {
-  const video = file.type.startsWith('video/');
+  const video = file.type.startsWith('video/') || VIDEO_EXT.test(file.name);
   // #t=0.001 makes Safari draw the first frame; it draws nothing for a plain metadata preload.
   const media = video ? el('video', { class: 'tray-media', src: `${url}#t=0.001`, muted: true, playsinline: true, preload: 'metadata' })
                       : el('img', { class: 'tray-media', src: url, alt: file.name });

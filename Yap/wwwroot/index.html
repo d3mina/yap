@@ -576,6 +576,7 @@
                     <span class="pending-status"></span>
                     <span class="pending-reason"></span>
                     <button class="pending-retry" type="button">Retry</button>
+                    <button class="pending-send-text" type="button">Send without file</button>
                     <button class="pending-remove" type="button">Remove</button>
                     <button class="pending-cancel" type="button">Cancel upload</button>
                 </div>
@@ -779,7 +780,7 @@
                     <button class="image-upload-button" type="button" title="Upload files" aria-label="Upload files">
                         <svg data-icon="plus-line" width="22" height="22"></svg>
                     </button>
-                    <input type="file" accept="image/*,video/*" multiple style="display: none;">
+                    <input type="file" accept="image/*,video/*,.mkv,.m4v,.avi,.mov,.webm,.3gp,.3g2,.heic,.heif,.avif,.jfif,.bmp,.tiff,.tif" multiple style="display: none;">
                     <textarea class="message-input" rows="1" placeholder="Type a message..." maxlength="4000"></textarea>
                     <div class="emoji-toggle-wrapper">
                         <button class="gif-toggle-button" type="button" data-picker-toggle="gif" title="GIF picker" aria-label="GIF picker"><span class="gif-toggle-badge">GIF</span></button>
@@ -865,7 +866,7 @@
                     <label class="gif-upload-btn" title="Upload a GIF">
                         <span class="gif-spinner" hidden></span>
                         <svg data-icon="plus" class="gif-upload-icon" width="16" height="16"></svg>
-                        <input type="file" accept=".gif,.webp,.apng,.avif,.mp4,.m4v,.mov,.webm" style="display: none;">
+                        <input type="file" accept=".gif,.webp,.apng,.png,.avif,.mp4,.m4v,.mov,.webm,.mkv" style="display: none;">
                     </label>
                 </div>
                 <div class="gif-results"></div>
@@ -1139,7 +1140,7 @@
                         <div class="profile-picture-section">
                             <span class="profile-avatar"></span>
                             <div class="profile-picture-actions">
-                                <input type="file" accept="image/*" id="profile-upload" class="file-input" />
+                                <input type="file" accept="image/png,image/jpeg,image/webp,image/gif,image/avif,image/heic,image/heif,image/bmp,image/tiff,.jfif,.heic,.heif,.avif" id="profile-upload" class="file-input" />
                                 <label for="profile-upload" class="upload-button"><span class="upload-label">Upload Picture</span></label>
                                 <button class="remove-button remove-picture" type="button" hidden>Remove</button>
                             </div>
@@ -1207,7 +1208,7 @@
                             <span class="form-hint" style="margin-bottom: 12px;">Create a link that signs you in on any device or browser. Save it somewhere safe, like your notes. It's the way back into this account: open it, or type its code on the login page.</span>
                             <button class="upload-button link-create" type="button">Create Login Link</button>
                         </div>
-                        <span class="save-status saved link-status" style="margin-top: 4px;" hidden></span>
+                        <span class="save-status link-status" style="margin-top: 4px;" hidden></span>
                         <div class="smart-login" style="margin-top: 16px; padding-top: 16px; border-top: 1px solid var(--border-primary);" hidden>
                             <label class="toggle-row">
                                 <div class="toggle-info"><span class="toggle-label">Allow smart login</span><span class="toggle-hint">Log in without a code from a network you've used recently.</span></div>
@@ -1231,7 +1232,7 @@
                                 <button class="remove-button code-disable" type="button">Disable</button>
                             </div>
                         </div>
-                        <span class="save-status saved code-status" style="margin-top: 4px;" hidden></span>
+                        <span class="save-status code-status" style="margin-top: 4px;" hidden></span>
                     </div>
 
                     <div class="settings-section" data-section="sessions">
@@ -1240,7 +1241,7 @@
                         <span class="form-hint no-sessions" hidden>No active sessions.</span>
                         <div class="sign-out-others-row" style="margin-top: 12px;" hidden><button class="remove-button sign-out-others" type="button">Sign out all other devices</button></div>
                         <span class="form-hint new-device-hint" hidden></span>
-                        <span class="save-status saved sessions-status" style="margin-top: 4px;" hidden></span>
+                        <span class="save-status sessions-status" style="margin-top: 4px;" hidden></span>
                     </div>
 
                     <div class="settings-section" data-section="install">
@@ -1407,7 +1408,7 @@
     <!-- ---- the GIF library manager (ST-21 to ST-24, AD-21) ---- -->
     <template id="t-gif-library">
         <div class="gif-library">
-            <input type="file" class="gif-lib-file-input files" multiple accept=".gif,.webp,.apng,.avif,.mp4,.m4v,.mov,.webm" />
+            <input type="file" class="gif-lib-file-input files" multiple accept=".gif,.webp,.apng,.png,.avif,.mp4,.m4v,.mov,.webm,.mkv" />
             <input type="file" class="gif-lib-file-input pack" accept=".zip" />
             <div class="gif-lib-toolbar">
                 <div class="gif-lib-folders"></div>

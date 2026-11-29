@@ -1287,6 +1287,7 @@ function settings(host) {
       el('span', { class: 'section-count' }, 'Set in appsettings.json, per instance')),
     el('div', { class: 'howto-list' },
       proxyHost,
+      // Post-Cloudflare-test cleanup: remove this card once same-origin 5 MB TUS chunking is verified (ServerConfig.UploadUrl).
       howto('Upload subdomain (tus)', s.uploadUrl, 'off — uploads use /api/tus on this domain', [
         'Uploads that pass through the Cloudflare proxy hit its request size limit. A direct subdomain avoids that limit, so large files upload without errors.',
         [

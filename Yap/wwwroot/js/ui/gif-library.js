@@ -176,12 +176,14 @@ export function GifLibrary(host, { server = false } = {}) {
     const progress = el('div', { class: 'gif-lib-strip' }, 'Uploading…');
     strips.append(progress);
     const errors = [];
+    const maxMB = state.config?.maxUploadMB ?? 100;
     let done = 0;
     for (const file of files) {
       progress.textContent = `Uploading… ${Math.round(done / files.length * 100)}% (${done} of ${files.length})`;
-      if (file.size > 50 * 1024 * 1024) { errors.push(`"${file.name}" — too large (${(file.size / 1024 / 1024).toFixed(0)} MB, max 50 MB)`); done++; continue; }
+      if (file.size === 0) { errors.push(`"${file.name}" — file is empty`); done++; continue; }
+      if (file.size > maxMB * 1024 * 1024) { errors.push(`"${file.name}" — too large (${(file.size / 1024 / 1024).toFixed(0)} MB, max ${maxMB} MB)`); done++; continue; }
       try {
-        const info = await uploadOne(file, state.config?.uploadUrl || '/api/tus', { kind: 'gif', target: server ? 'server' : 'user', folder: folder || '' });
+        const info = await uploadOne(file, state.config?.uploadUrl || '/api/tus', { kind: 'gif', target: server ? 'server' : 'user', folder: folder || '' }, { uploadToken: state.config?.uploadToken ?? null });
         if (info.type === 'error') errors.push(`"${file.name}" — ${info.error ?? 'upload failed'}`);
       } catch (e) { errors.push(`"${file.name}" — ${e?.message || 'upload failed'}`); }
       done++;
@@ -197,14 +199,17 @@ export function GifLibrary(host, { server = false } = {}) {
   packInput.addEventListener('change', async () => {
     const file = packInput.files?.[0]; packInput.value = '';
     if (!file) return;
+    const maxPackMB = state.config?.maxGifPackMB ?? 1024;
+    if (file.size === 0) { notice('Archive is empty', 'error'); return; }
+    if (file.size > maxPackMB * 1024 * 1024) { notice(`Archive is too large (${(file.size / 1024 / 1024).toFixed(0)} MB, max ${maxPackMB} MB)`, 'error'); return; }
     setBusy(true);
     const strip = el('div', { class: 'gif-lib-strip' }, el('span', null, 'Importing…'));
     strips.append(strip);
     try {
-      const info = await uploadOne(file, state.config?.uploadUrl || '/api/tus', { kind: 'gif-pack', target: server ? 'server' : 'user' });
+      const info = await uploadOne(file, state.config?.uploadUrl || '/api/tus', { kind: 'gif-pack', target: server ? 'server' : 'user' }, { uploadToken: state.config?.uploadToken ?? null });
       if (info.type === 'error') { strip.remove(); notice(info.error ?? 'import failed — the zip could not be read', 'error'); }
       else importStrip = { id: info.importId, strip };
-    } catch { strip.remove(); notice('import failed — the zip could not be read', 'error'); }
+    } catch (e) { strip.remove(); notice(e?.message || 'import failed — the zip could not be read', 'error'); }
     setBusy(false);
   });
   let importStrip = null;

@@ -17,6 +17,7 @@ import { setTitle } from '../notify.js';
 import { deviceId } from '../hub.js';
 import { confirm } from '../ui/confirm.js';
 import { mountDebugInfo } from './settings-debug.js';
+import { prepareAvatarFile } from '../upload.js';
 
 const FONT_SIZES = [14, 15, 16, 17, 18, 20];   // ST-10
 // The icons of this page: the name of the drawing in the icon set (index.html, t-icons) and the attributes of the use.
@@ -61,17 +62,22 @@ export function mount(root, route) {
   const uploadLabel = $('.upload-label'), removePicture = $('.remove-picture'), pictureError = $('.picture-error');
   const drawPicture = () => { uploadLabel.textContent = state.user.avatarUrl ? 'Change Picture' : 'Upload Picture'; removePicture.hidden = !state.user.avatarUrl; drawAvatar(); };
   drawPicture();
+  let avatarSeq = 0;
   $('#profile-upload').addEventListener('change', async e => {
     const file = e.target.files?.[0]; e.target.value = '';
     if (!file) return;
+    const seq = ++avatarSeq;
     pictureError.hidden = true;
-    if (!file.type.startsWith('image/') || file.size > 10 * 1024 * 1024) { pictureError.textContent = 'Choose an image up to 10 MB'; pictureError.hidden = false; return; }   // ST-04
+    clearTimeout(status._timer); status.hidden = true; status.classList.remove('saved', 'saving', 'error');
+    const prep = await prepareAvatarFile(file);
+    if (seq !== avatarSeq) return;
+    if (prep.error) { pictureError.textContent = prep.error; pictureError.hidden = false; drawPicture(); return; }
     uploadLabel.textContent = 'Uploading...';
-    const form = new FormData(); form.append('file', file);
+    const form = new FormData(); form.append('file', prep.file);
     saving();
-    try { await api.put('/api/account/avatar', form); saved(); }
-    catch (err) { pictureError.textContent = err.message; pictureError.hidden = false; saved(status, 'Could not save. Try again.', 'error'); }
-    drawPicture();
+    try { await api.put('/api/account/avatar', form); if (seq === avatarSeq) saved(); }
+    catch (err) { if (seq === avatarSeq) { pictureError.textContent = err.message; pictureError.hidden = false; saved(status, 'Could not save. Try again.', 'error'); } }
+    if (seq === avatarSeq) drawPicture();
   });
   removePicture.addEventListener('click', async () => { saving(); try { await api.delete('/api/account/avatar'); saved(); } catch { saved(status, 'Could not save. Try again.', 'error'); } });
 

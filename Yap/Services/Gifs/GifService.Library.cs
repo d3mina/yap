@@ -17,7 +17,7 @@ public partial class GifService
     private const int MaxPackEntries = 1000;
     private const long MaxPackEntryBytes = 50L * 1024 * 1024;
     private static readonly HashSet<string> PackMediaExtensions =
-        new(StringComparer.OrdinalIgnoreCase) { ".gif", ".webp", ".mp4", ".webm", ".mov" };
+        new(StringComparer.OrdinalIgnoreCase) { ".gif", ".webp", ".apng", ".png", ".avif", ".mp4", ".m4v", ".webm", ".mov", ".mkv" };
 
     // camelCase on both sides so exported packs and hand-written manifests read naturally.
     private static readonly JsonSerializerOptions PackJsonOptions = new(JsonSerializerDefaults.Web) { WriteIndented = true };
@@ -417,9 +417,13 @@ public partial class GifService
     {
         ".gif" => "image/gif",
         ".webp" => "image/webp",
+        ".apng" or ".png" => "image/apng",
+        ".avif" => "image/avif",
         ".mp4" => "video/mp4",
+        ".m4v" => "video/x-m4v",
         ".webm" => "video/webm",
         ".mov" => "video/quicktime",
+        ".mkv" => "video/x-matroska",
         _ => "application/octet-stream",
     };
 

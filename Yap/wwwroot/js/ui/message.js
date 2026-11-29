@@ -285,13 +285,17 @@ function renderPending(rowNode, m) {
     box.querySelector('.pending-status').textContent = 'Failed';
     box.querySelector('.pending-reason').textContent = m.failed;
     box.querySelector('.pending-retry').addEventListener('click', () => sender.retry(m));
+    const sendText = box.querySelector('.pending-send-text');
+    if (!m.voice && m.parts?.some(p => p.state === 'failed') && (m.text || m.gifs?.length || m.parts.some(p => p.info)))
+      sendText.addEventListener('click', () => sender.dropFailedFiles(m));
+    else sendText.remove();
     box.querySelector('.pending-remove').addEventListener('click', () => sender.remove(m));
     return;
   }
   if (m.parts) {
     box.hidden = false;
     box.querySelector('.pending-status').textContent = ''; box.querySelector('.pending-reason').textContent = '';
-    box.querySelector('.pending-retry').remove(); box.querySelector('.pending-remove').remove();
+    box.querySelector('.pending-retry').remove(); box.querySelector('.pending-send-text')?.remove(); box.querySelector('.pending-remove').remove();
     box.querySelector('.pending-cancel').addEventListener('click', () => sender.remove(m));
     const thumbs = box.querySelector('.pending-thumbs');
     if (m.voice) thumbs.remove();   // one file, and the row shows its player: the one bar is its progress

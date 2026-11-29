@@ -441,12 +441,13 @@ public partial class GifService
         // with the reason before it calls this; this line is the guard for every other way in (a file of a pack).
         if (await ImageService.OverMaxPixelsAsync(sourceFilePath) is not null) return null;
 
-        var sourceExt = sourceExtension.ToLowerInvariant();
-        var isAnimatedImageSource = sourceExt is ".gif" or ".webp";
+        // Inspect the container's actual bytes rather than trusting sourceExtension (#13): MP4/WebM clips saved from
+        // Reddit/Discord/Imgur often carry a .gif extension, and copying raw MP4 bytes into an <img> breaks playback.
+        var actualImageExt = TryIdentifyGifOrWebpExtension(sourceFilePath);
+        var isAnimatedImageSource = actualImageExt != null;
 
-        // Only video sources require ffmpeg (they must be transcoded to animated WebP).
-        // .gif/.webp are copied as-is, so a machine without ffmpeg can still accept them —
-        // ImageSharp takes over validation below. Keeps BYOG alive on ffmpeg-less installs.
+        // Only non-GIF/WebP sources require ffmpeg (they must be transcoded to animated WebP).
+        // Real .gif/.webp containers are copied as-is, so a machine without ffmpeg can still accept them.
         if (!GifFfmpegHelper.IsAvailable && !isAnimatedImageSource)
         {
             _logger.LogWarning("ffmpeg unavailable — cannot accept video upload as GIF: {Path}", sourceFilePath);
@@ -460,8 +461,11 @@ public partial class GifService
             return null;
         }
 
-        // Probe-less gif/webp: ImageSharp must at least recognize the container, otherwise we'd
-        // copy arbitrary bytes into the library.
+        // Enforce the pixel cap on formats ImageSharp does not decode (e.g. AVIF probed via ffprobe, #22).
+        if (probe != null && (long)probe.Width * probe.Height > ImageService.MaxPixels)
+            return null;
+
+        // Probe-less gif/webp: ImageSharp already confirmed GIF/WebP above; verify positive dimensions.
         if (probe == null)
         {
             var (vw, vh) = TryReadImageDimensions(sourceFilePath);
@@ -477,25 +481,25 @@ public partial class GifService
         if (probe != null && probe.DurationSeconds > MaxGifDurationSec && !isExplicitGif)
             return null;
 
-        // Auto-classify: short + no audio + has video stream → GIF-like.
+        // Auto-classify: real .gif, or short + no audio + has video stream → GIF-like.
         // Explicit kind=gif marker bypasses classification (audio gets stripped on transcode).
-        var qualifies = isExplicitGif
+        var qualifies = isExplicitGif || actualImageExt == ".gif"
             || (probe is { HasAudio: false, VideoCodec: not null }
                 && probe.DurationSeconds <= MaxGifDurationSec && probe.DurationSeconds > 0);
         if (!qualifies) return null;
 
         // Produce an animated WebP for any upload. WebP in <img> = instant animation on page load
-        // (no autoplay policy block), and ~2× smaller than the equivalent GIF. .gif and animated
-        // .webp sources are copied as-is (already img-tag-friendly, looping, and optimized — and
-        // ffmpeg can't reliably re-encode animated webp anyway); everything else (mp4, mov, webm)
-        // goes through ffmpeg's libwebp encoder.
+        // (no autoplay policy block), and ~2× smaller than the equivalent GIF. Real .gif and
+        // .webp containers are copied as-is (already img-tag-friendly, looping, and optimized — and
+        // ffmpeg can't reliably re-encode animated webp anyway); everything else (mp4, mov, webm,
+        // apng, avif, or mp4-disguised-as-.gif) goes through ffmpeg's libwebp encoder.
         var entryId = Guid.NewGuid();
         string localExt;
         string localPath;
         bool produced;
         string? contentHash = null;
 
-        if (sourceExt is ".gif" or ".webp")
+        if (actualImageExt is not null)
         {
             // Copy-as-is path (the format every exported pack contains): hash the source before
             // copying — identical bytes mean re-imports of an exported pack, or the same file
@@ -507,7 +511,7 @@ public partial class GifService
                 return new GifAttachment(dup.Id, dup.Width, dup.Height);
             }
 
-            localExt = sourceExt;
+            localExt = actualImageExt;
             localPath = Path.Combine(CustomUploadsDir, $"{entryId}{localExt}");
             try
             {
@@ -516,7 +520,7 @@ public partial class GifService
             }
             catch (Exception ex)
             {
-                _logger.LogWarning(ex, "Failed to copy uploaded {Ext} to {Path}", sourceExt, localPath);
+                _logger.LogWarning(ex, "Failed to copy uploaded {Ext} to {Path}", actualImageExt, localPath);
                 produced = false;
             }
         }
@@ -1200,6 +1204,24 @@ public partial class GifService
     private void PersistFormats(GifEntry entry) => _writer.Enqueue(Writes.GifEntry(entry));
 
     #endregion
+
+    private static string? TryIdentifyGifOrWebpExtension(string filePath)
+    {
+        try
+        {
+            var info = SixLabors.ImageSharp.Image.Identify(filePath);
+            return info.Metadata.DecodedImageFormat switch
+            {
+                SixLabors.ImageSharp.Formats.Gif.GifFormat => ".gif",
+                SixLabors.ImageSharp.Formats.Webp.WebpFormat => ".webp",
+                _ => null
+            };
+        }
+        catch
+        {
+            return null;
+        }
+    }
 
     /// <summary>
     /// Reads pixel dimensions straight from the image header (no full decode). Reliable for

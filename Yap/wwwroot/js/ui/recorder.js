@@ -25,8 +25,11 @@ export function record({ maxMs, onLevel, onTick }) {
   let finish;
   const done = new Promise(resolve => { finish = resolve; });
 
+  const onVisibility = () => { if (startedAt && Date.now() - startedAt >= maxMs) stop(); };
+
   const release = () => {
     clearInterval(meter); clearTimeout(cap);
+    document.removeEventListener('visibilitychange', onVisibility);
     stream?.getTracks().forEach(t => t.stop());   // the browser's red microphone mark goes with the tracks
     ctx.close().catch(() => {});
   };
@@ -56,15 +59,18 @@ export function record({ maxMs, onLevel, onTick }) {
       ctx.createMediaStreamSource(stream).connect(analyser);   // not connected to the output: nothing plays back
       const buf = new Uint8Array(analyser.fftSize);
       meter = setInterval(() => {
+        const elapsed = Date.now() - startedAt;
+        if (elapsed >= maxMs) { stop(); return; }
         analyser.getByteTimeDomainData(buf);
         let peak = 0;
         for (const v of buf) peak = Math.max(peak, Math.abs(v - 128));
         levels.push(peak / 128);
         onLevel?.(levels);
-        onTick?.(Date.now() - startedAt);
+        onTick?.(elapsed);
       }, SAMPLE_MS);
-    } catch { meter = setInterval(() => onTick?.(Date.now() - startedAt), SAMPLE_MS); }
+    } catch { meter = setInterval(() => { const elapsed = Date.now() - startedAt; if (elapsed >= maxMs) { stop(); return; } onTick?.(elapsed); }, SAMPLE_MS); }
     startedAt = Date.now();
+    document.addEventListener('visibilitychange', onVisibility);
     recorder.start();
     cap = setTimeout(stop, maxMs);   // the cap stops and sends (IB-69)
   };

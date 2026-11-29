@@ -35,14 +35,22 @@ const running = new Set();   // the parts whose file uploads now
 // upload would start the same file again at once, a retry loop every nine seconds against a server that is down,
 // which is the timer this design does not have.
 let paused = false;
+let pauseTimer = 0, pauseDelay = 5000;
 let holder = !navigator.locks;   // without Web Locks every tab posts; the server's clientId dedupe copes
 let loaded = null;
+
+function clearPause() {
+  if (pauseTimer) { clearTimeout(pauseTimer); pauseTimer = 0; }
+  paused = false;
+}
 
 // A row names its conversation like the snapshots do: a room by its id, a direct message by its partner. A
 // direct message that was never opened on the device has no channel id until the server answers (OF-08).
 function rowsOf(key) { return queue.filter(r => keyOf(r) === key); }
 function publish(row, detail) {
-  if (row) outbox.save(row).then(() => outbox.announce());
+  // Track whether IndexedDB actually persisted the row (#20): on Private Browsing or QuotaExceededError db.put
+  // resolves null, and ready() must keep in-memory rows alive instead of mistaking their absence for tab deletion.
+  if (row) outbox.save(row).then(ok => { row.savedOnDisk = Boolean(ok); if (ok) outbox.announce(); });
   setPending(state.open ? rowsOf(keyOf(state.open)) : [], detail);
 }
 
@@ -110,14 +118,14 @@ function newRow({ channelId = null, partner = null, text = '', replyToId = null,
     replyTo: replyToId ? quoteOf(replyToId) : null, replyToId,
     files, parts: files.length ? partsOf(files) : null,
     images: [], videos: [], gifs: gif ? [gifEntry(gif)] : [], voice: voice ? { ...voice, url: null, src: URL.createObjectURL(files[0]) } : null, reactions: [], previews: [],
-    pending: true, failed: null, queuedAt: Date.now(),
+    pending: true, failed: null, queuedAt: Date.now(), savedOnDisk: null,
   };
 }
 
 export function queueMessage(message) {
   const row = newRow(message);
   queue.push(row);
-  paused = false;   // a send is a wake-up (offline-design-notes.md)
+  clearPause(); pauseDelay = 5000;   // a send is a wake-up (offline-design-notes.md)
   // 'queued' moves the timeline to the bottom, for a send only (TL-14) and only for a send into the open conversation:
   // an uploaded GIF may go to a conversation that the person left during the upload (composer.js gifUpload, PK-41).
   publish(row, state.open && keyOf(row) === keyOf(state.open) ? { type: 'queued' } : undefined);
@@ -134,20 +142,44 @@ export function remove(row) {
   flush();   // the slots of a cancelled upload go to the files that wait
 }
 
+function dropFailedParts(row) {
+  if (!row.parts) return;
+  const keptFiles = [], keptParts = [];
+  row.parts.forEach((p, i) => {
+    if (p.state !== 'failed') { keptFiles.push(row.files[i]); keptParts.push(p); }
+  });
+  if (row.thumbs) { row.thumbs.forEach(u => URL.revokeObjectURL(u)); row.thumbs = null; }
+  row.files = keptFiles;
+  row.parts = keptParts.length ? keptParts : null;
+}
+
+export function dropFailedFiles(row) {
+  if (!queue.includes(row)) return;
+  dropFailedParts(row);
+  retry(row);
+}
+
 export function retry(row) {
   row.failed = null; row.queuedAt = Date.now();
   for (const part of row.parts ?? []) if (part.state === 'failed') Object.assign(part, { state: 'waiting', error: null, url: null, sent: 0 });
-  paused = false;
+  clearPause(); pauseDelay = 5000;
   // The parts go to disk before the row: the tab that sends reads both at the announce, and a row that is no
   // longer failed beside parts that still are would fail again at once.
-  (row.parts ? saveParts(row) : Promise.resolve()).then(() => outbox.save(row)).then(() => outbox.announce());
+  (row.parts ? saveParts(row) : Promise.resolve()).then(() => outbox.save(row)).then(ok => { row.savedOnDisk = Boolean(ok); if (ok) outbox.announce(); });
   publish();
   flush();
 }
 
-// Edit on a pending text row acts on the device (MR-72). A failed row goes again with the corrected text:
-// the refusal was about the text, so the old reason no longer applies (U02 of the 2026-10-15 user test).
-export function edit(row, text) { row.text = text; if (row.failed) retry(row); else publish(row); }
+// Edit on a pending text row acts on the device (MR-72). On a failed row whose failure came from refused attachments,
+// editing the caption drops the doomed files and sends the updated text instead of re-uploading them (#8).
+export function edit(row, text) {
+  row.text = text;
+  if (row.failed) {
+    if (!row.voice && row.parts?.some(p => p.state === 'failed') && (text.trim() || row.gifs.length || row.parts.some(p => p.info)))
+      dropFailedParts(row);
+    retry(row);
+  } else publish(row);
+}
 
 function fail(row, reason) {
   if (!queue.includes(row)) return;   // removed meanwhile: nothing goes back to disk
@@ -236,7 +268,7 @@ function wake() {
     halt(part, false);
     changed('upload', row);   // without a network the pump starts nothing, and the square would stay "uploading"
   }
-  paused = false;
+  clearPause();
   flush();
 }
 
@@ -253,9 +285,11 @@ function pump() {
 }
 
 function start(row, part) {
+  // Post-Cloudflare-test cleanup: uploadUrl + uploadToken fallbacks can simplify to '/api/tus' once verified (ServerConfig.UploadUrl).
   const job = upload.uploadFile(row.files[row.parts.indexOf(part)], state.config?.uploadUrl || '/api/tus', {
     metadata: row.voice ? { kind: 'voice' } : {},   // the server transcodes a voice recording instead of sorting it by extension
     url: part.url,
+    uploadToken: state.config?.uploadToken ?? null,
     onUrl: url => {
       if (part.job !== job || url === part.url) return;
       part.url = url;
@@ -274,13 +308,23 @@ function start(row, part) {
   job.promise.then(outcome => { if (part.job === job) ended(row, part, outcome); });   // not the part's job any more: halt() took it
 }
 
-// A file is done, refused, or nobody answered. A file with no answer waits, with its URL and its bar: the browser
-// can be online while the server is down, and that is a wait, not a failure (OF-08), the same as for a text send.
+// A file is done, refused, or nobody answered. When HTTP chunks fail while SignalR stays connected (#17), schedule one
+// self-clearing backoff wake-up so the upload recovers without turning sender.js into a continuous polling loop.
 function ended(row, part, outcome) {
   running.delete(part);
   part.job = null;
-  if (outcome.retry) { part.state = 'waiting'; paused = true; changed('upload', row); return; }
-  paused = false;   // the server answered: the files that waited for it can go
+  if (outcome.retry) {
+    part.state = 'waiting';
+    paused = true;
+    if (!pauseTimer) {
+      const wait = pauseDelay;
+      pauseDelay = Math.min(pauseDelay * 2, 60_000);
+      pauseTimer = setTimeout(() => { pauseTimer = 0; wake(); }, wait);
+    }
+    changed('upload', row);
+    return;
+  }
+  clearPause(); pauseDelay = 5000;   // the server answered: the files that waited for it can go
   if (outcome.info) Object.assign(part, { state: 'done', info: outcome.info, url: null });
   else Object.assign(part, { state: 'failed', error: outcome.error, url: null });
   saveParts(row).then(() => outbox.announce());   // the other tabs draw the file as done
@@ -289,15 +333,15 @@ function ended(row, part, outcome) {
 }
 
 // The rows on disk become the rows in memory (OF-08): a reload, or a change in another tab. A row this tab
-// is uploading keeps its uploads; a row older than a day is failed (OF-11).
+// is uploading or could not persist to IndexedDB (#20) keeps its in-memory state; a row older than a day is failed (OF-11).
 function ready() {
   loaded ??= outbox.loadAll().then(async rows => {
     const saved = await Promise.all(rows.map(r => r.files?.length ? outbox.loadUploads(r) : null));
     const mine = new Map(queue.map(r => [r.clientId, r]));
     const next = rows.map((r, i) => {
       const live = mine.get(r.clientId);
-      if (live?.parts?.some(p => p.job)) return live;   // mid-upload here: the disk copy is older
-      return { ...r, edited: false, gifs: r.gifs ?? [], reactions: [], previews: [], pending: true,
+      if (live?.parts?.some(p => p.job)) { live.savedOnDisk = true; return live; }   // mid-upload here: the disk copy is older
+      return { ...r, edited: false, gifs: r.gifs ?? [], reactions: [], previews: [], pending: true, savedOnDisk: true,
         tappedAt: live?.tappedAt, thumbs: live?.thumbs,
         // A row of a build before the parts has only the files that were not done, and no record: they all wait.
         parts: r.files?.length ? partsOf(r.files, saved[i]) : null,
@@ -305,7 +349,11 @@ function ready() {
         voice: r.voice ? { ...r.voice, src: r.voice.url ?? live?.voice?.src ?? (r.files?.[0] ? URL.createObjectURL(r.files[0]) : null) } : null,
         failed: r.failed ?? (expired(r) ? 'Waited more than a day' : null) };
     });
-    for (const old of queue) if (!next.some(r => r.clientId === old.clientId)) { stop(old, true); forget(old); }   // another tab removed it
+    for (const old of queue) {
+      if (next.some(r => r.clientId === old.clientId)) continue;
+      if (old.savedOnDisk !== true || old.parts?.some(p => p.job)) next.push(old);   // memory-only or actively uploading here (#20)
+      else { stop(old, true); forget(old); }                                          // another tab removed a persisted row
+    }
     queue = next.sort((a, b) => a.queuedAt - b.queuedAt);
     publish();
   }).catch(() => {});
@@ -324,7 +372,7 @@ outbox.onChange(() => { if (state.updateAvailable) yieldLock(); loaded = null; r
 let release = null;
 function requestLock() {
   navigator.locks.request('yap-outbox-sender', { mode: 'exclusive' }, () => new Promise(resolve => {
-    holder = true; release = resolve; paused = false;
+    holder = true; release = resolve; clearPause(); pauseDelay = 5000;
     // The rows in memory are as old as the last announce, and the tab that sent before does not announce an upload
     // URL it saved. Without a fresh read this tab would send a half-uploaded file from zero.
     loaded = null;
@@ -352,6 +400,7 @@ export const hasQueued = () => queue.length > 0;   // the sign-out confirmation 
 
 // A sign-out empties the outbox (GEN-05, OF-16).
 export async function clearAll() {
+  clearPause();
   for (const row of queue) { stop(row, true); forget(row); }   // an upload must not go on, or end, under the next account
   queue = []; loaded = null; await outbox.clear(); publish();
 }

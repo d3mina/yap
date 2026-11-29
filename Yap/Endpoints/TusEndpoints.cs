@@ -1,6 +1,9 @@
 using System.Net;
 using System.Security.Claims;
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
+using Microsoft.AspNetCore.Server.Kestrel.Core.Features;
 using tusdotnet;
 using tusdotnet.Models;
 using tusdotnet.Models.Configuration;
@@ -19,15 +22,16 @@ namespace Yap.Endpoints;
 public static class TusEndpoints
 {
     private static readonly HashSet<string> _imageExtensions = new(StringComparer.OrdinalIgnoreCase)
-        { ".jpg", ".jpeg", ".png", ".gif", ".webp" };
+        { ".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp", ".tiff", ".tif" };
     private static readonly HashSet<string> _videoExtensionsForGifProbe = new(StringComparer.OrdinalIgnoreCase)
-        { ".mp4", ".webm", ".mov", ".mkv" };
+        { ".mp4", ".m4v", ".webm", ".mov", ".mkv" };
     // How Upload-Metadata is read. One value for tus and for GetMaxUploadBytes, so both see the same kind.
     private const MetadataParsingStrategy MetadataStrategy = MetadataParsingStrategy.AllowEmptyValues;
+    private const string UploadAuthHeader = "X-Upload-Auth";
 
     // One Upload-Metadata value as text, or null when the client sent no such key.
     private static string? Meta(Dictionary<string, Metadata> metadata, string key) =>
-        metadata.TryGetValue(key, out var value) ? value.GetString(System.Text.Encoding.UTF8) : null;
+        metadata.TryGetValue(key, out var value) ? value.GetString(Encoding.UTF8) : null;
 
     public static void MapTusEndpoints(this WebApplication app)
     {
@@ -41,371 +45,360 @@ public static class TusEndpoints
         // upload.js). With a refusal the person sees a failed file at once and can send it again.
         foreach (var result in Directory.EnumerateFiles(uploads.TusResults))
             if (new FileInfo(result).Length == 0)
-                File.WriteAllText(result, JsonSerializer.Serialize(new { type = "error", error = "The server restarted before this file was ready" }, JsonSerializerOptions.Web));
+                WriteResultAtomically(result, new { type = "error", error = "The server restarted before this file was ready" });
 
-        app.MapTus("/api/tus", async httpContext => new()
+        app.MapTus("/api/tus", async httpContext =>
         {
-            // The id of an upload names its owner (UploadIds). An anonymous request never creates one: OnAuthorize refuses it first.
-            Store = new TusDiskStore(tusStorePath, false, TusDiskBufferSize.Default,
-                new UploadIds(httpContext.User.IsSignedIn() ? httpContext.User.Id() : Guid.Empty)),
-            MaxAllowedUploadSizeInBytesLong = GetMaxUploadBytes(httpContext),
-            MetadataParsingStrategy = MetadataStrategy,
-            // The length of an upload is fixed at its create, where tus checks it against the cap above. With
-            // "creation-defer-length" a client names the length later, on a PATCH, and tusdotnet 2.11 checks no cap
-            // there: a deferred chat upload took 300 MB under a cap of 100 MB (tested 2026-11-11). Yap's client
-            // never defers the length.
-            AllowedExtensions = TusExtensions.All.Except(TusExtensions.CreationDeferLength),
-            Expiration = new SlidingExpiration(TimeSpan.FromHours(24)),   // an abandoned upload expires; TusCleanupService removes it
-            Events = new()
+            // Mobile cellular/Wi-Fi handoffs routinely stall >5s mid-chunk; disable Kestrel's 240 B/s rate floor here
+            // so tus can finish or resume cleanly instead of throwing BadHttpRequestException -> HTTP 500 (#15).
+            if (httpContext.Features.Get<IHttpMinRequestBodyDataRateFeature>() is { } minRate)
+                minRate.MinDataRate = null;
+
+            var userService = httpContext.RequestServices.GetRequiredService<UserService>();
+            var authedUser = ResolveUser(httpContext, userService);
+
+            return new()
             {
-                OnAuthorizeAsync = eventContext =>
+                // The id of an upload names its owner (UploadIds). An anonymous request never creates one: OnAuthorize refuses it first.
+                Store = new TusDiskStore(tusStorePath, false, TusDiskBufferSize.Default,
+                    new UploadIds(authedUser?.Id ?? Guid.Empty)),
+                MaxAllowedUploadSizeInBytesLong = GetMaxUploadBytes(httpContext),
+                MetadataParsingStrategy = MetadataStrategy,
+                // The length of an upload is fixed at its create, where tus checks it against the cap above. With
+                // "creation-defer-length" a client names the length later, on a PATCH, and tusdotnet 2.11 checks no cap
+                // there: a deferred chat upload took 300 MB under a cap of 100 MB (tested 2026-11-11). Yap's client
+                // never defers the length.
+                AllowedExtensions = TusExtensions.All.Except(TusExtensions.CreationDeferLength),
+                Expiration = new SlidingExpiration(TimeSpan.FromHours(24)),   // an abandoned upload expires; TusCleanupService removes it
+                Events = new()
                 {
-                    if (eventContext.HttpContext.Request.Method == "OPTIONS")
-                        return Task.CompletedTask;
-
-                    if (!eventContext.HttpContext.User.IsSignedIn())
+                    OnAuthorizeAsync = eventContext =>
                     {
-                        eventContext.FailRequest(HttpStatusCode.Unauthorized, "Authentication required");
-                        return Task.CompletedTask;
-                    }
-                    // An upload in progress belongs to the person who created it. Anyone else's PATCH, HEAD or
-                    // DELETE on its id gets 404. The owner is read from the id, so this holds after a restart too,
-                    // and the person's client goes on with the upload.
-                    if (eventContext.Intent is not (IntentType.CreateFile or IntentType.GetOptions)
-                        && (eventContext.FileId is not { } fileId || !UploadIds.Owns(eventContext.HttpContext.User.Id(), fileId)))
-                        eventContext.FailRequest(HttpStatusCode.NotFound, "File not found");
-                    return Task.CompletedTask;
-                },
+                        if (eventContext.HttpContext.Request.Method == "OPTIONS")
+                            return Task.CompletedTask;
 
-                // Rejects doomed creates before gigabytes flow: a file name the server never takes, and the
-                // GIF-library cases below. Advisory only — the metadata is client-controlled, so OnFileComplete
-                // re-checks authoritatively.
-                OnBeforeCreateAsync = eventContext =>
-                {
-                    var kind = Meta(eventContext.Metadata, "kind");
-                    var target = Meta(eventContext.Metadata, "target");
-                    var extension = Path.GetExtension(Meta(eventContext.Metadata, "filename") ?? "").ToLowerInvariant();
-                    if (!NameIsAccepted(kind, extension))
-                    {
-                        eventContext.FailRequest("Unsupported file type");
+                        if (authedUser is null)
+                        {
+                            eventContext.FailRequest(HttpStatusCode.Unauthorized, "Authentication required");
+                            return Task.CompletedTask;
+                        }
+                        // An upload in progress belongs to the person who created it. Anyone else's PATCH, HEAD or
+                        // DELETE on its id gets 404. The owner is read from the id, so this holds after a restart too,
+                        // and the person's client goes on with the upload.
+                        if (eventContext.Intent is not (IntentType.CreateFile or IntentType.GetOptions)
+                            && (eventContext.FileId is not { } fileId || !UploadIds.Owns(authedUser.Id, fileId)))
+                            eventContext.FailRequest(HttpStatusCode.NotFound, "File not found");
                         return Task.CompletedTask;
-                    }
-                    if (kind == "voice")
-                    {
-                        // The recording cannot be served as it is (VoiceService), so without ffmpeg the upload is doomed.
-                        if (!VoiceService.IsAvailable) eventContext.FailRequest("Voice messages are unavailable on this server (ffmpeg missing)");
-                        return Task.CompletedTask;
-                    }
-                    if (kind is not ("gif" or "gif-pack") && target == null)
-                        return Task.CompletedTask; // plain chat upload
+                    },
 
-                    // Without ffmpeg, .gif/.webp still import (copied as-is) — only video
-                    // conversion is off. Packs pass too; video entries inside just get skipped.
-                    if (!GifFfmpegHelper.IsAvailable && kind == "gif" && extension is not (".gif" or ".webp"))
+                    // Rejects doomed creates before gigabytes flow: empty files, unsupported extensions, missing ffmpeg,
+                    // and GIF-library quota/role checks. Advisory on metadata — OnFileComplete re-checks authoritatively.
+                    OnBeforeCreateAsync = eventContext =>
                     {
-                        eventContext.FailRequest("Video conversion is unavailable on this server (ffmpeg missing) — only .gif/.webp files can be imported");
-                        return Task.CompletedTask;
-                    }
+                        if (eventContext.UploadLength <= 0)
+                        {
+                            eventContext.FailRequest("File is empty");
+                            return Task.CompletedTask;
+                        }
 
-                    if (target != null)
+                        var kind = Meta(eventContext.Metadata, "kind");
+                        var target = Meta(eventContext.Metadata, "target");
+                        var extension = Path.GetExtension(Meta(eventContext.Metadata, "filename") ?? "").ToLowerInvariant();
+                        if (!NameIsAccepted(kind, extension))
+                        {
+                            eventContext.FailRequest("Unsupported file type");
+                            return Task.CompletedTask;
+                        }
+                        if (kind == "voice")
+                        {
+                            // The recording cannot be served as it is (VoiceService), so without ffmpeg the upload is doomed.
+                            if (!VoiceService.IsAvailable) eventContext.FailRequest("Voice messages are unavailable on this server (ffmpeg missing)");
+                            return Task.CompletedTask;
+                        }
+                        if (kind is not ("gif" or "gif-pack") && target == null)
+                            return Task.CompletedTask; // plain chat upload
+
+                        // Without ffmpeg, .gif/.webp still import (copied as-is) — only video
+                        // conversion is off. Packs pass too; video entries inside just get skipped.
+                        if (!GifFfmpegHelper.IsAvailable && kind == "gif" && extension is not (".gif" or ".webp"))
+                        {
+                            eventContext.FailRequest("Video conversion is unavailable on this server (ffmpeg missing) — only .gif/.webp files can be imported");
+                            return Task.CompletedTask;
+                        }
+
+                        if (target != null)
+                        {
+                            if (authedUser == null)
+                            {
+                                eventContext.FailRequest("Authentication required");
+                            }
+                            else if (target == "server" && !userService.IsAdmin(authedUser.Id))
+                            {
+                                eventContext.FailRequest("Only admins can add to the server library");
+                            }
+                            else if (target == "user" && !userService.IsAdmin(authedUser.Id))
+                            {
+                                var gifService = eventContext.HttpContext.RequestServices.GetRequiredService<GifService>();
+                                if (eventContext.UploadLength + gifService.GetUserLibraryBytes(authedUser.Id) > gifService.UserQuotaBytes)
+                                    eventContext.FailRequest("GIF storage quota exceeded");
+                            }
+                        }
+                        return Task.CompletedTask;
+                    },
+
+                    OnFileCompleteAsync = async eventContext =>
                     {
                         var services = eventContext.HttpContext.RequestServices;
-                        var userService = services.GetRequiredService<UserService>();
-                        var user = CurrentUser(eventContext.HttpContext, userService);
-                        if (user == null)
-                        {
-                            eventContext.FailRequest("Authentication required");
-                        }
-                        else if (target == "server" && !userService.IsAdmin(user.Id))
-                        {
-                            eventContext.FailRequest("Only admins can add to the server library");
-                        }
-                        else if (target == "user" && !userService.IsAdmin(user.Id))
-                        {
-                            var gifService = services.GetRequiredService<GifService>();
-                            if (eventContext.UploadLength + gifService.GetUserLibraryBytes(user.Id) > gifService.UserQuotaBytes)
-                                eventContext.FailRequest("GIF storage quota exceeded");
-                        }
-                    }
-                    return Task.CompletedTask;
-                },
+                        var logger = services.GetRequiredService<ILoggerFactory>().CreateLogger("TusUpload");
+                        var imageService = services.GetRequiredService<ImageService>();
+                        var videoService = services.GetRequiredService<VideoService>();
+                        var voiceService = services.GetRequiredService<VoiceService>();
+                        var mediaLog = services.GetRequiredService<MediaUploadLogService>();
+                        var gifService = services.GetRequiredService<GifService>();
+                        var gifFfmpeg = services.GetRequiredService<GifFfmpegHelper>();
+                        var user = authedUser;
 
-                OnFileCompleteAsync = async eventContext =>
-                {
-                    var logger = eventContext.HttpContext.RequestServices.GetRequiredService<ILoggerFactory>().CreateLogger("TusUpload");
-                    var imageService = eventContext.HttpContext.RequestServices.GetRequiredService<ImageService>();
-                    var videoService = eventContext.HttpContext.RequestServices.GetRequiredService<VideoService>();
-                    var voiceService = eventContext.HttpContext.RequestServices.GetRequiredService<VoiceService>();
-                    var mediaLog = eventContext.HttpContext.RequestServices.GetRequiredService<MediaUploadLogService>();
-                    var userService = eventContext.HttpContext.RequestServices.GetRequiredService<UserService>();
-                    var gifService = eventContext.HttpContext.RequestServices.GetRequiredService<GifService>();
-                    var gifFfmpeg = eventContext.HttpContext.RequestServices.GetRequiredService<GifFfmpegHelper>();
-
-                    var file = await eventContext.GetFileAsync();
-                    // The result file of this upload, for GET /api/tus/info. Empty means "the server still works on
-                    // the file"; it is written first, so the uploader's poll never finds a finished upload unknown.
-                    var resultPath = Path.Combine(uploads.TusResults, file.Id + ".json");
-                    File.WriteAllText(resultPath, "");
-                    // What the uploader's GET /api/tus/info gets for this file. It is a file, not memory: the answer
-                    // can be lost on the network and asked for again, also after a restart. TusCleanupService removes it.
-                    void Done(object result) => File.WriteAllText(resultPath, JsonSerializer.Serialize(result, JsonSerializerOptions.Web));
-
-                    // What tus holds of this upload: the bytes, under the id, and the files beside them (<id>.metadata and
-                    // so on). EVERY end of the work below removes them, also a refusal and an error. The sweep of tus
-                    // removes only uploads that are not finished (TusCleanupService), so a finished upload that stays
-                    // here stays for good, and a person could fill the disk with files that the server refused.
-                    var tusFilePath = Path.Combine(tusStorePath, file.Id);
-                    void DropTusFiles()
-                    {
-                        try
-                        {
-                            foreach (var path in Directory.GetFiles(tusStorePath, file.Id + "*"))   // top folder only: the result file is one folder down
-                                try { File.Delete(path); } catch { }
-                        }
-                        catch { }   // the result must still be written
-                    }
-                    void Refuse(string error)
-                    {
-                        DropTusFiles();
-                        Done(new { type = "error", error });
-                    }
-
-                    // An error in the work below must end as a result too. Without one the result stays "still at work":
-                    // the client waits for it, sends the file again, and does the same at each wake-up, one more copy each time.
-                    try
-                    {
+                        var file = await eventContext.GetFileAsync();
+                        var fileId = file.Id;
                         var metadata = await file.GetMetadataAsync(eventContext.CancellationToken);
 
-                        // Null when tus metadata carried no filename; originalFileName keeps the
-                        // "unknown" placeholder for logging, but tag-seeding must not see it.
                         var uploadedFileName = Meta(metadata, "filename");
                         var originalFileName = uploadedFileName ?? "unknown";
                         var extension = Path.GetExtension(originalFileName).ToLowerInvariant();
                         var kind = Meta(metadata, "kind");
-                        // Library uploads (GifLibraryManager) carry a destination; chat uploads don't.
                         var target = Meta(metadata, "target");
                         var folder = Meta(metadata, "folder");
 
-                        var user = CurrentUser(eventContext.HttpContext, userService);
+                        // Write the empty result marker BEFORE returning from OnFileCompleteAsync so the client's first
+                        // GET /api/tus/info/{id} poll immediately sees 202 Accepted (never 404).
+                        var resultPath = Path.Combine(uploads.TusResults, fileId + ".json");
+                        File.WriteAllText(resultPath, "");
 
-                        // Zip pack import. The archive must never reach the uploads folder — it would be
-                        // publicly served — so it moves to the system temp dir instead, and the
-                        // background import owns (and eventually deletes) it.
-                        if (kind == "gif-pack")
+                        // Run EVERY post-upload step outside the final PATCH request (#18): tusdotnet releases its lock
+                        // and returns 204 immediately, preventing reverse-proxy 504/524 timeouts and 423 duplicate re-uploads.
+                        _ = Task.Run(async () =>
                         {
-                            var serverTarget = target == "server";
-                            if (user == null || (serverTarget && !userService.IsAdmin(user.Id)))
-                            {
-                                logger.LogWarning("Rejected gif-pack upload ({Reason})",
-                                    user == null ? "unauthenticated" : "server target without admin");
-                                Refuse("Not allowed");
-                                return;
-                            }
-
-                            var zipPath = Path.Combine(Path.GetTempPath(), $"gif-pack-{file.Id}.zip");
-                            File.Move(tusFilePath, zipPath);
-                            DropTusFiles();
-
-                            var importId = gifService.StartPackImport(zipPath, user.Id, serverTarget);
-                            mediaLog.Log(user.Id, user.Username, originalFileName, $"gif-pack/{importId}",
-                                new FileInfo(zipPath).Length, "gif-pack", ".zip");
-                            logger.LogInformation("GIF pack accepted from {User} → import {ImportId} (server: {Server})",
-                                user.Username, importId, serverTarget);
-                            Done(new { type = "gif-pack", importId });
-                            return;
-                        }
-
-                        // A voice message (IB-70). The transcode reads the tus part itself and writes the .m4a into the
-                        // uploads folder, so the raw recording, whose extension the client chose, is never a served file.
-                        if (kind == "voice")
-                        {
-                            var voiceName = $"{Guid.NewGuid()}.m4a";
-                            var voicePath = Path.Combine(uploads.Root, voiceName);
-                            var voice = await voiceService.TranscodeAsync(tusFilePath, voicePath);
-                            var rawSize = new FileInfo(tusFilePath).Length;
-                            DropTusFiles();
-                            if (voice is null)
-                            {
-                                logger.LogWarning("Voice message rejected: {FileName} ({Size}KB)", originalFileName, rawSize / 1024);
-                                Done(new { type = "error", error = VoiceService.IsAvailable ? "Could not process this voice message" : "Voice messages are unavailable on this server (ffmpeg missing)" });
-                                return;
-                            }
-                            if (user != null)
-                                mediaLog.Log(user.Id, user.Username, originalFileName, voiceName, new FileInfo(voicePath).Length, "voice", ".m4a");
-                            logger.LogDebug("Voice message accepted: {FileName} ({Duration}ms, {RawSize}KB recorded)", voiceName, voice.DurationMs, rawSize / 1024);
-                            Done(new { type = "voice", url = $"/uploads/{voiceName}", durationMs = voice.DurationMs });
-                            return;
-                        }
-
-                        // The file name comes from the client, so it is checked again here (NameIsAccepted). A file marked
-                        // as a GIF passes under any name, and for that reason it has no type yet: only the GIF work
-                        // below can accept it.
-                        if (!NameIsAccepted(kind, extension))
-                        {
-                            logger.LogWarning("Unsupported file type uploaded via tus: {Extension}", extension);
-                            Refuse("Unsupported file type");
-                            return;
-                        }
-                        var type = _imageExtensions.Contains(extension) ? "image"   // re-classified to gif below if applicable
-                            : VideoService.IsVideoFile(extension) ? "video" : null;
-                        var fileSize = new FileInfo(tusFilePath).Length;
-
-                        // A picture is decoded whole for its thumbnails, and each reader's browser decodes it too. The
-                        // size of the file is no limit for that (ImageService.MaxPixels), so the pixels have their own (IB-32).
-                        // BEFORE the GIF routing, not after it: a GIF is stored as it came and never reaches the picture
-                        // pipeline below, so with the check there a .gif of any size passed. The bytes are not known to be a
-                        // picture yet (a GIF upload can be a video); for those the answer is null, and they go on.
-                        if (await ImageService.OverMaxPixelsAsync(tusFilePath) is { } size)
-                        {
-                            logger.LogWarning("Upload refused, {Width} x {Height} pixels: {FileName}", size.Width, size.Height, originalFileName);
-                            Refuse($"Picture has too many pixels ({size.Width} x {size.Height}, max {ImageService.MaxPixels / 1_000_000} megapixels)");
-                            return;
-                        }
-
-                        // GIF routing: explicit kind=gif, .gif extension, or a short silent video clip.
-                        // The GIF work reads the bytes where tus stored them, and writes a file of its own into the GIF
-                        // folder. The upload itself is NOT moved into the uploads folder first: that folder is public, and
-                        // a "GIF" named x.html that failed the GIF check stayed there as a page of this site (PR 7).
-                        // GifService consumes the source file on success; failure leaves it in place for the regular pipeline.
-                        var isExplicitGif = kind == "gif" || extension == ".gif";
-                        var probeForGif = isExplicitGif || _videoExtensionsForGifProbe.Contains(extension);
-                        var isLibraryUpload = target is "user" or "server"; // manager upload, not a chat attachment
-                        if (probeForGif)
-                        {
-                            // Authoritative gate for library uploads — OnBeforeCreate only rejected
-                            // early to save bandwidth, and its inputs are client-controlled headers.
-                            if (isLibraryUpload)
-                            {
-                                var isAdmin = user != null && userService.IsAdmin(user.Id);
-                                var overQuota = user != null && !isAdmin && target == "user"
-                                    && fileSize + gifService.GetUserLibraryBytes(user.Id) > gifService.UserQuotaBytes;
-                                if (user == null || (target == "server" && !isAdmin) || overQuota)
-                                {
-                                    Refuse(overQuota ? "GIF storage quota exceeded" : "Not allowed");
-                                    return;
-                                }
-                            }
-
-                            var gifAttachment = await gifService.TryAcceptAsGifAsync(
-                                tusFilePath, extension, MimeFromExtension(extension), isExplicitGif, user?.Id, uploadedFileName);
-                            if (gifAttachment != null)
-                            {
-                                DropTusFiles();
-                                logger.LogDebug("Tus upload classified as GIF: {FileName} ({EntryId})",
-                                    originalFileName, gifAttachment.GifEntryId);
-                                if (user != null)
-                                {
-                                    mediaLog.Log(user.Id, user.Username, originalFileName ?? "unknown",
-                                        $"gif/{gifAttachment.GifEntryId}", fileSize, "gif", extension);
-                                }
-
-                                // Library uploads land in their destination (folder = the manager's
-                                // currently selected folder); chat uploads stay chat-only.
-                                if (isLibraryUpload && user != null)
-                                {
-                                    if (target == "server")
-                                        gifService.SetServerGif(gifAttachment.GifEntryId, isServer: true, folder);
-                                    else
-                                        gifService.SetFavorite(user.Id, gifAttachment.GifEntryId, favorite: true, folder);
-                                }
-
-                                Done(new
-                                {
-                                    type = "gif",
-                                    gifEntryId = gifAttachment.GifEntryId,
-                                    width = gifAttachment.Width,
-                                    height = gifAttachment.Height
-                                });
-                                return;
-                            }
-                            // A failed manager upload must not fall through into the chat media pipeline — it would
-                            // post as an orphan image nobody asked for. A file with no type has no other pipeline.
-                            if (isLibraryUpload || type == null)
-                            {
-                                Refuse("Could not process this file as a GIF");
-                                return;
-                            }
-                            if (isExplicitGif)
-                            {
-                                logger.LogWarning("Explicit kind=gif upload rejected: {FileName}", originalFileName);
-                                // Fall through to regular pipeline so the file isn't lost.
-                            }
-                        }
-
-                        // The uploads folder is public, and a file in it has a URL that works for a year without a
-                        // sign-in. So the bytes must be a picture or a video BEFORE the file moves there: the extension
-                        // is a claim of the client, and the steps after the move swallow their errors.
-                        if (type == null || !await HoldsMediaAsync(tusFilePath, type, gifFfmpeg))
-                        {
-                            logger.LogWarning("Upload refused, its bytes are not {Type}: {FileName}", type, originalFileName);
-                            Refuse("Could not process this file");
-                            return;
-                        }
-
-                        var uploadsFolder = uploads.Root;
-                        var uniqueFileName = $"{Guid.NewGuid()}{extension}";
-                        var filePath = Path.Combine(uploadsFolder, uniqueFileName);
-
-                        File.Move(tusFilePath, filePath);
-                        DropTusFiles();
-
-                        logger.LogDebug("Tus upload complete: {FileName} ({Type}, {Size}KB)", uniqueFileName, type, fileSize / 1024);
-
-                        if (user != null)
-                        {
-                            mediaLog.Log(user.Id, user.Username, originalFileName, uniqueFileName, fileSize, type, extension);
-                        }
-
-                        if (type == "image")
-                        {
-                            var sw = System.Diagnostics.Stopwatch.StartNew();
-                            await imageService.GenerateMediumThumbnailAsync(filePath);
-                            var mediumMs = sw.ElapsedMilliseconds;
-
-                            _ = Task.Run(async () =>
+                            var tusFilePath = Path.Combine(tusStorePath, fileId);
+                            void Done(object result) => WriteResultAtomically(resultPath, result);
+                            void DropTusFiles()
                             {
                                 try
                                 {
-                                    var swLarge = System.Diagnostics.Stopwatch.StartNew();
-                                    await imageService.GenerateLargeThumbnailAsync(filePath);
-                                    swLarge.Stop();
-                                    mediaLog.SetCompressDuration(uniqueFileName, mediumMs + swLarge.ElapsedMilliseconds);
+                                    foreach (var path in Directory.GetFiles(tusStorePath, fileId + "*"))   // top folder only: the result file is one folder down
+                                        try { File.Delete(path); } catch { }
                                 }
-                                catch (Exception ex)
-                                {
-                                    logger.LogError(ex, "Error generating large thumbnail for {FileName}", uniqueFileName);
-                                }
-                            });
-                        }
-                        else // video
-                        {
-                            if (VideoService.IsAvailable)
+                                catch { }   // the result must still be written
+                            }
+                            void Refuse(string error)
                             {
-                                await videoService.GeneratePosterAsync(filePath);
+                                DropTusFiles();
+                                Done(new { type = "error", error });
+                            }
 
-                                // The result waits for the compression. The compression changes the bytes at the
-                                // video's URL (VideoService), and a browser keeps what it got from that URL for a year
-                                // (Program.cs). With the result before the compression, the message went out first:
-                                // a person who pressed play in that time kept the first bytes, and the video did not
-                                // load for that person afterwards (the lobby video of 2026-11-16, a window of 4 s).
-                                // Nobody knows the URL before the result, so nobody can ask for it earlier.
-                                // The work runs outside this request on purpose: a long video takes minutes, and a
-                                // proxy does not wait that long for the answer to the last chunk. The client polls
-                                // GET /api/tus/info, which answers 202 until Done or Refuse.
-                                _ = Task.Run(async () =>
+                            try
+                            {
+                                if (kind == "gif-pack")
                                 {
+                                    var serverTarget = target == "server";
+                                    if (user == null || (serverTarget && !userService.IsAdmin(user.Id)))
+                                    {
+                                        logger.LogWarning("Rejected gif-pack upload ({Reason})",
+                                            user == null ? "unauthenticated" : "server target without admin");
+                                        Refuse("Not allowed");
+                                        return;
+                                    }
+
+                                    var zipPath = Path.Combine(Path.GetTempPath(), $"gif-pack-{fileId}.zip");
+                                    File.Move(tusFilePath, zipPath, overwrite: true);
+                                    DropTusFiles();
+
+                                    var importId = gifService.StartPackImport(zipPath, user.Id, serverTarget);
+                                    mediaLog.Log(user.Id, user.Username, originalFileName, $"gif-pack/{importId}",
+                                        new FileInfo(zipPath).Length, "gif-pack", ".zip");
+                                    logger.LogInformation("GIF pack accepted from {User} → import {ImportId} (server: {Server})",
+                                        user.Username, importId, serverTarget);
+                                    Done(new { type = "gif-pack", importId });
+                                    return;
+                                }
+
+                                if (kind == "voice")
+                                {
+                                    var voiceName = $"{Guid.NewGuid()}.m4a";
+                                    var voicePath = Path.Combine(uploads.Root, voiceName);
+                                    var rawSize = File.Exists(tusFilePath) ? new FileInfo(tusFilePath).Length : 0;
+                                    var (voice, voiceError) = await voiceService.TranscodeAsync(tusFilePath, voicePath);
+                                    DropTusFiles();
+                                    if (voice is null)
+                                    {
+                                        logger.LogWarning("Voice message rejected: {FileName} ({Size}KB): {Reason}", originalFileName, rawSize / 1024, voiceError);
+                                        Done(new { type = "error", error = voiceError ?? "Could not process this voice message" });
+                                        return;
+                                    }
+                                    if (user != null)
+                                        mediaLog.Log(user.Id, user.Username, originalFileName, voiceName, new FileInfo(voicePath).Length, "voice", ".m4a");
+                                    logger.LogDebug("Voice message accepted: {FileName} ({Duration}ms, {RawSize}KB recorded)", voiceName, voice.DurationMs, rawSize / 1024);
+                                    Done(new { type = "voice", url = $"/uploads/{voiceName}", durationMs = voice.DurationMs });
+                                    return;
+                                }
+
+                                if (!NameIsAccepted(kind, extension))
+                                {
+                                    logger.LogWarning("Unsupported file type uploaded via tus: {Extension}", extension);
+                                    Refuse("Unsupported file type");
+                                    return;
+                                }
+                                var type = _imageExtensions.Contains(extension) ? "image"   // re-classified to gif below if applicable
+                                    : VideoService.IsVideoFile(extension) ? "video" : null;
+                                var fileSize = new FileInfo(tusFilePath).Length;
+                                if (fileSize <= 0)
+                                {
+                                    Refuse("File is empty");
+                                    return;
+                                }
+
+                                // Pixel limit check BEFORE GIF routing so oversized .gif uploads are refused too (IB-32).
+                                if (await ImageService.OverMaxPixelsAsync(tusFilePath) is { } size)
+                                {
+                                    logger.LogWarning("Upload refused, {Width} x {Height} pixels: {FileName}", size.Width, size.Height, originalFileName);
+                                    Refuse($"Picture has too many pixels ({size.Width} x {size.Height}, max {ImageService.MaxPixels / 1_000_000} megapixels)");
+                                    return;
+                                }
+
+                                var isExplicitGif = kind == "gif" || extension == ".gif";
+                                var probeForGif = isExplicitGif || _videoExtensionsForGifProbe.Contains(extension);
+                                var isLibraryUpload = target is "user" or "server";
+                                if (probeForGif)
+                                {
+                                    if (isLibraryUpload)
+                                    {
+                                        var isAdmin = user != null && userService.IsAdmin(user.Id);
+                                        var overQuota = user != null && !isAdmin && target == "user"
+                                            && fileSize + gifService.GetUserLibraryBytes(user.Id) > gifService.UserQuotaBytes;
+                                        if (user == null || (target == "server" && !isAdmin) || overQuota)
+                                        {
+                                            Refuse(overQuota ? "GIF storage quota exceeded" : "Not allowed");
+                                            return;
+                                        }
+                                    }
+
+                                    var gifAttachment = await gifService.TryAcceptAsGifAsync(
+                                        tusFilePath, extension, MimeFromExtension(extension), isExplicitGif, user?.Id, uploadedFileName);
+                                    if (gifAttachment != null)
+                                    {
+                                        DropTusFiles();
+                                        logger.LogDebug("Tus upload classified as GIF: {FileName} ({EntryId})",
+                                            originalFileName, gifAttachment.GifEntryId);
+                                        if (user != null)
+                                        {
+                                            mediaLog.Log(user.Id, user.Username, originalFileName,
+                                                $"gif/{gifAttachment.GifEntryId}", fileSize, "gif", extension);
+                                        }
+
+                                        if (isLibraryUpload && user != null)
+                                        {
+                                            if (target == "server")
+                                                gifService.SetServerGif(gifAttachment.GifEntryId, isServer: true, folder);
+                                            else
+                                                gifService.SetFavorite(user.Id, gifAttachment.GifEntryId, favorite: true, folder);
+                                        }
+
+                                        Done(new
+                                        {
+                                            type = "gif",
+                                            gifEntryId = gifAttachment.GifEntryId,
+                                            width = gifAttachment.Width,
+                                            height = gifAttachment.Height
+                                        });
+                                        return;
+                                    }
+                                    if (isLibraryUpload || type == null)
+                                    {
+                                        Refuse("Could not process this file as a GIF");
+                                        return;
+                                    }
+                                    if (isExplicitGif)
+                                    {
+                                        logger.LogWarning("Explicit kind=gif upload rejected: {FileName}", originalFileName);
+                                    }
+                                }
+
+                                // Without ffmpeg, non-.mp4 videos have no .mp4 counterpart at the URL MessageMapper serves (#14).
+                                if (type == "video" && !VideoService.IsAvailable && extension != ".mp4")
+                                {
+                                    Refuse("Only MP4 videos are supported on this server (ffmpeg missing)");
+                                    return;
+                                }
+
+                                if (type == null || !await HoldsMediaAsync(tusFilePath, type, gifFfmpeg))
+                                {
+                                    logger.LogWarning("Upload refused, its bytes are not {Type}: {FileName}", type, originalFileName);
+                                    Refuse("Could not process this file");
+                                    return;
+                                }
+
+                                var uploadsFolder = uploads.Root;
+                                Directory.CreateDirectory(uploadsFolder);
+                                var uniqueFileName = $"{Guid.NewGuid()}{extension}";
+                                var filePath = Path.Combine(uploadsFolder, uniqueFileName);
+
+                                File.Move(tusFilePath, filePath);
+                                DropTusFiles();
+
+                                logger.LogDebug("Tus upload complete: {FileName} ({Type}, {Size}KB)", uniqueFileName, type, fileSize / 1024);
+
+                                if (type == "image")
+                                {
+                                    var sw = System.Diagnostics.Stopwatch.StartNew();
+                                    // Chat renders _800px.webp directly: if thumbnail encoding fails (e.g. corrupt zlib stream),
+                                    // delete the public original and refuse the upload instead of posting a 404 image (#12).
+                                    if (!await imageService.GenerateMediumThumbnailAsync(filePath))
+                                    {
+                                        try { File.Delete(filePath); } catch { }
+                                        logger.LogWarning("Upload refused, medium thumbnail failed: {FileName}", originalFileName);
+                                        Refuse("Could not process this image");
+                                        return;
+                                    }
+                                    var mediumMs = sw.ElapsedMilliseconds;
+
+                                    if (user != null)
+                                        mediaLog.Log(user.Id, user.Username, originalFileName, uniqueFileName, fileSize, type, extension);
+
+                                    _ = Task.Run(async () =>
+                                    {
+                                        try
+                                        {
+                                            var swLarge = System.Diagnostics.Stopwatch.StartNew();
+                                            await imageService.GenerateLargeThumbnailAsync(filePath);
+                                            swLarge.Stop();
+                                            mediaLog.SetCompressDuration(uniqueFileName, mediumMs + swLarge.ElapsedMilliseconds);
+                                        }
+                                        catch (Exception ex)
+                                        {
+                                            logger.LogError(ex, "Error generating large thumbnail for {FileName}", uniqueFileName);
+                                        }
+                                    });
+
+                                    Done(new { url = $"/uploads/{uniqueFileName}", type });
+                                    return;
+                                }
+
+                                // Video pipeline
+                                if (VideoService.IsAvailable)
+                                {
+                                    await videoService.GeneratePosterAsync(filePath);
+
                                     var reason = "Could not process this video";
                                     try
                                     {
                                         var (compressedPath, durationMs, timedOut) = await videoService.CompressVideoAsync(filePath);
-                                        if (compressedPath != null && durationMs > 0)
-                                            mediaLog.SetCompressDuration(uniqueFileName, durationMs);
-
-                                        // A message shows the .mp4 of a video (MessageMapper). After a failed
-                                        // compression an .mp4 upload is still there as it came. An upload of another
-                                        // format has no .mp4 then, and its message could never play.
-                                        if (File.Exists(Path.ChangeExtension(filePath, ".mp4")))
+                                        // Check CompressVideoAsync's return value, NOT File.Exists(*.mp4), which matched
+                                        // the uncompressed/corrupt input whenever the upload already ended in .mp4 (#10).
+                                        if (compressedPath != null)
                                         {
+                                            if (user != null)
+                                                mediaLog.Log(user.Id, user.Username, originalFileName, uniqueFileName, fileSize, type, extension);
+                                            if (durationMs > 0)
+                                                mediaLog.SetCompressDuration(uniqueFileName, durationMs);
                                             Done(new { url = $"/uploads/{uniqueFileName}", type });
                                             return;
                                         }
@@ -417,54 +410,89 @@ public static class TusEndpoints
                                     {
                                         logger.LogError(ex, "Error compressing video {FileName}", uniqueFileName);
                                     }
-                                    // The files of a refused upload are of no use to a message, and they are public.
-                                    try { File.Delete(filePath); File.Delete(Path.Combine(uploadsFolder, Path.GetFileNameWithoutExtension(uniqueFileName) + "_poster.webp")); } catch { }
+                                    try
+                                    {
+                                        File.Delete(filePath);
+                                        File.Delete(Path.Combine(uploadsFolder, Path.GetFileNameWithoutExtension(uniqueFileName) + "_poster.webp"));
+                                    }
+                                    catch { }
                                     Refuse(reason);
-                                });
-                                return;
-                            }
-                        }
+                                    return;
+                                }
 
-                        Done(new { url = $"/uploads/{uniqueFileName}", type });
-                    }
-                    catch (Exception ex)
-                    {
-                        logger.LogError(ex, "The work on the finished upload {FileId} failed", file.Id);
-                        Refuse("Could not process this file");
+                                // ffmpeg unavailable + .mp4 upload: serve as-is.
+                                if (user != null)
+                                    mediaLog.Log(user.Id, user.Username, originalFileName, uniqueFileName, fileSize, type, extension);
+                                Done(new { url = $"/uploads/{uniqueFileName}", type });
+                            }
+                            catch (Exception ex)
+                            {
+                                logger.LogError(ex, "The work on the finished upload {FileId} failed", fileId);
+                                Refuse("Could not process this file");
+                            }
+                        });
                     }
                 }
-            }
+            };
         }).RequireCors("TusUpload");
 
-        // What a finished upload became, for the person who uploaded it: a guessed or leaked id must not hand someone
-        // else's file over, and the server's own path stays on the server. Three answers: 200 with the result, as often
-        // as it is asked for; 202 while the server still works on the file; 404 for an id that is not this person's or
-        // that the server does not know, and then the client sends the file again. The 202 has no body on purpose: a
-        // client from before these answers takes every 2xx for the result, and an empty body makes it ask again.
-        app.MapGet("/api/tus/info/{fileId}", async (string fileId, ClaimsPrincipal me) =>
+        app.MapGet("/api/tus/info/{fileId}", async (string fileId, HttpContext httpContext, UserService userService) =>
         {
-            if (!UploadIds.Owns(me.Id(), fileId)) return Results.NotFound(new { error = "File not found" });   // also the check that makes the id safe as a file name
+            var me = ResolveUser(httpContext, userService);
+            if (me is null) return Results.StatusCode(StatusCodes.Status401Unauthorized);
+            if (!UploadIds.Owns(me.Id, fileId)) return Results.NotFound(new { error = "File not found" });   // also the check that makes the id safe as a file name
             try
             {
-                // Shared with the writer: OnFileComplete may write the result at this moment, and its write must not fail.
                 await using var stream = new FileStream(Path.Combine(uploads.TusResults, fileId + ".json"), FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
                 using var reader = new StreamReader(stream);
                 var result = await reader.ReadToEndAsync();
                 return result.Length == 0 ? Results.StatusCode(StatusCodes.Status202Accepted) : Results.Text(result, "application/json");
             }
-            catch (IOException) { return Results.NotFound(new { error = "File not found" }); }   // no such file (FileNotFoundException and DirectoryNotFoundException are IOExceptions)
-        }).RequireAuthorization().RequireCors("TusUpload");
+            catch (IOException) { return Results.NotFound(new { error = "File not found" }); }
+        }).AllowAnonymous().RequireCors("TusUpload");
+    }
+
+    private static void WriteResultAtomically(string resultPath, object payload)
+    {
+        var json = JsonSerializer.Serialize(payload, JsonSerializerOptions.Web);
+        var tmpPath = $"{resultPath}.{Guid.NewGuid():N}.tmp";
+        File.WriteAllText(tmpPath, json);
+        File.Move(tmpPath, resultPath, overwrite: true);
     }
 
     /// <summary>
-    /// Per-request upload ceiling. Zip pack imports get their own (much larger) cap than chat
-    /// attachments — with a multi-GB library quota, the chat cap would be a wall. The kind is
-    /// read from the create POST's Upload-Metadata header, the only place it's visible before
-    /// tusdotnet validates Upload-Length against this limit.
+    /// Mints a domain-separated upload credential for cross-origin <c>ChatSettings:UploadUrl</c> deployments (#19),
+    /// where browsers block host-only <c>SameSite=Lax</c> cookies across origins/eTLDs while keeping <see cref="AuthCookie"/>
+    /// immutable. Revokes automatically when <see cref="User.Token"/> rotates.
+    /// Post-Cloudflare-test cleanup: remove with <c>ServerConfig.UploadUrl</c>.
     /// </summary>
-    // The TUS events run after UseAuthentication, so the principal is set; OnAuthorize already refused anonymous calls.
-    private static User? CurrentUser(HttpContext http, UserService users) =>
-        http.User.IsSignedIn() ? users.GetById(http.User.Id()) : null;
+    public static string MintUploadToken(User user)
+    {
+        var mac = SHA256.HashData(Encoding.UTF8.GetBytes($"yap-tus-upload-v1:{user.Id:N}:{user.Token}"));
+        return $"{user.Id:N}.{Convert.ToHexStringLower(mac)}";
+    }
+
+    private static User? ResolveUser(HttpContext http, UserService users)
+    {
+        if (http.User.IsSignedIn())
+            return users.GetById(http.User.Id());
+
+        // Fallback for cross-origin UploadUrl requests carrying X-Upload-Auth (#19).
+        if (!http.Request.Headers.TryGetValue(UploadAuthHeader, out var raw) || raw.Count == 0)
+            return null;
+        var value = raw[0];
+        if (string.IsNullOrEmpty(value)) return null;
+        var dot = value.IndexOf('.');
+        if (dot <= 0 || !Guid.TryParseExact(value.AsSpan(0, dot), "N", out var userId))
+            return null;
+        if (users.GetById(userId) is not { } user)
+            return null;
+        byte[] provided;
+        try { provided = Convert.FromHexString(value.AsSpan(dot + 1)); }
+        catch { return null; }
+        var expected = SHA256.HashData(Encoding.UTF8.GetBytes($"yap-tus-upload-v1:{user.Id:N}:{user.Token}"));
+        return CryptographicOperations.FixedTimeEquals(provided, expected) ? user : null;
+    }
 
     private static long GetMaxUploadBytes(HttpContext httpContext)
     {

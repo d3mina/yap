@@ -48,7 +48,9 @@ public static class BootstrapEndpoints
 
             return Results.Ok(new BootstrapDto(
                 User: MeDto.From(me, users.IsAdmin(me.Id), links.HasActiveLink(me.Id)),
-                Config: new ClientConfigDto(config.ProjectName, config.UploadUrl, config.MaxUploadSizeMB, VoiceService.MaxSeconds,
+                Config: new ClientConfigDto(config.ProjectName, config.UploadUrl,
+                    string.IsNullOrEmpty(config.UploadUrl) ? null : TusEndpoints.MintUploadToken(me),
+                    config.MaxUploadSizeMB, config.MaxGifPackSizeMB, VoiceService.MaxSeconds,
                     config.Ipv4BeaconUrl,
                     previews.Enabled, previews.MediaCachingEnabled,
                     new GifProviderDto(gifs.Provider.DisplayName, gifs.IsConfigured, gifs.Provider.AttributionImageUrl),
@@ -72,8 +74,9 @@ public sealed record BootstrapDto(
     Dictionary<string, EffectiveStatus> Presence, List<DmDto> Dms, Dictionary<Guid, int> Unread, MutesDto Mutes,
     EmojiStateDto Emoji, List<Guid> FavoriteGifIds, EmojiImagesDto? EmojiImages);
 
+// Post-Cloudflare-test cleanup: UploadUrl and UploadToken stay paired and can both be removed once same-origin chunking is verified.
 public sealed record ClientConfigDto(
-    string ProjectName, string UploadUrl, int MaxUploadMB, int VoiceMaxSeconds, string BeaconUrl,
+    string ProjectName, string UploadUrl, string? UploadToken, int MaxUploadMB, int MaxGifPackMB, int VoiceMaxSeconds, string BeaconUrl,
     bool LinkPreviews, bool MediaCaching, GifProviderDto GifProvider, string? VapidPublicKey, string BuildStamp, bool SmartLoginAllowed,
     IReadOnlyList<ThemeDefinition> Themes);   // the Settings theme grid (ST-08): the registry is the server's
 
