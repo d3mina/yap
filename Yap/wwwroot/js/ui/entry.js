@@ -11,6 +11,7 @@ import { messageTime } from '../render/time.js';
 import { avatar } from '../render/avatar.js';
 import { voicePlayer } from './voice.js';
 import { video, gifLoop } from './video.js';
+import { localImage } from '../sender.js';
 
 // The filled entry. onOpen runs on a tap, or on Enter or Space on the entry itself, except on what has its own
 // action: a link opens, a button does its own action, and the voice player and a video play in place. With
@@ -89,7 +90,10 @@ function sized(m) {
 function picture(m) {
   if (m.kind === 'link') return el('img', { class: 'pin-picture', src: m.poster, alt: '', loading: 'lazy' });
   if (m.kind === 'gif' && !m.isImage) return gifLoop(m.src, 'pin-gif');
-  return el('img', { class: 'pin-picture', src: m.src, alt: '', loading: 'lazy' });
+  const local = m.kind === 'image' ? localImage(m.original) : null;
+  const img = el('img', { class: 'pin-picture', src: local ?? m.src, alt: '', loading: 'lazy' });
+  if (local) img.addEventListener('error', () => { if (img.src.startsWith('blob:')) img.src = m.src; }, { once: true });
+  return img;
 }
 
 // A link card, or a cached link video: the picture or the player when there is one, then the title and the site

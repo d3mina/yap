@@ -1,0 +1,17 @@
+Change: Show locally uploaded photos immediately without re-downloading, encode medium WebP thumbnails at quality 85, progressively upgrade lightbox images from medium to large, and show a delayed loading spinner on slow timeline images.
+Preconditions: Signed-in user in a chat room; ability to upload JPEG/PNG photos and throttle or delay requests to /uploads/*.
+User Flow:
+1. Upload a photo in a chat room while /uploads/* responses are delayed or throttled.
+2. Observe the confirmed chat message row and open its lightbox right after the upload completes.
+3. Reload the page (or view the message as a second user) while /uploads/*_800px.webp and *_1600px.webp are delayed by > 500ms.
+4. Click the loaded timeline photo to open the lightbox while *_1600px.webp is still delayed, then let *_1600px.webp finish loading.
+5. Repeat on both desktop and phone (<= 600px) viewports, including single portrait photo, single landscape photo, and multi-photo grid.
+Expected Result:
+- Right after upload finishes, the uploader sees the photo immediately in the confirmed message row and in the lightbox without waiting to download *_800px.webp or *_1600px.webp.
+- For another user or after reload on a slow link, the timeline photo box reserves its exact aspect ratio and displays a centered loading spinner after ~400ms, which disappears as soon as the image loads (and never flashes when cached/fast).
+- Opening the lightbox displays the medium image immediately with no blank black frame while the 1600px large image loads in the background, then swaps cleanly to large once ready.
+- Download in the lightbox still targets the original uploaded file, and generated medium WebP files are encoded at quality 85 while large stays at quality 90.
+Edge Cases:
+- Multi-image gallery: swiping to a second slide upgrades that slide from medium to large without prefetching unvisited slides; closing the lightbox cancels in-flight large downloads.
+- Sign-out clears any locally kept upload previews so a subsequent account never reuses them.
+- If the large image is not ready yet (404), the lightbox keeps the medium image visible with no broken-image icon.

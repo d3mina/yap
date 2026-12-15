@@ -64,6 +64,34 @@
     transition: none;           /* the picture follows the finger with no lag */
 }
 
+/* Delayed loading spinner over the dark modal backdrop when a person taps an image that has not finished loading yet.
+   Uses translucent white instead of theme tokens because .image-modal is always black in light and dark themes. */
+.modal-stage.loading::after {
+    content: '';
+    position: absolute;
+    top: 50%;
+    left: 50%;
+    width: 32px;
+    height: 32px;
+    margin: -16px 0 0 -16px;
+    border: 3px solid rgba(255, 255, 255, 0.2);
+    border-top-color: rgba(255, 255, 255, 0.85);
+    border-radius: 50%;
+    pointer-events: none;
+    opacity: 0;
+    animation: spin 0.7s linear infinite, modal-spinner-in 0.01s linear 0.4s forwards;
+}
+
+@keyframes modal-spinner-in {
+    to { opacity: 1; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .modal-stage.loading::after {
+        animation: modal-spinner-in 0.01s linear 0.4s forwards;
+    }
+}
+
 .modal-stage img {
     /* margin:auto centres a smaller picture but, unlike justify-content:center, lets a larger
        one overflow to the right only, so the left edge is always reachable by scrolling. */

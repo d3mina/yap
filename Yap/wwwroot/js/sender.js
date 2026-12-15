@@ -97,6 +97,35 @@ function saveParts(row) {
   return outbox.saveUploads(row, row.parts.map(({ url, info, error }) => ({ url, info, error })));
 }
 
+// Local Blob URLs for images this tab just uploaded, keyed by the server's original URL. Keeping them avoids
+// re-downloading a photo over a slow link right after the pending row swaps into the confirmed message.
+// Bounded in size so long sessions do not leak object URLs, and cleared on sign-out (GEN-05).
+const MAX_LOCAL_IMAGES = 40;
+const localImages = new Map();
+
+function keepLocalImages(row) {
+  if (!row.parts) return;
+  row.parts.forEach((part, i) => {
+    const url = part.info?.type === 'image' ? part.info.url : null;
+    const file = row.files?.[i];
+    // Skip TIFF because the server converts it to WebP and non-Safari browsers cannot display a local TIFF Blob.
+    if (!url || !file || localImages.has(url) || /\.tiff?$/i.test(file.name)) return;
+    localImages.set(url, URL.createObjectURL(file));
+    while (localImages.size > MAX_LOCAL_IMAGES) {
+      const oldest = localImages.keys().next().value;
+      URL.revokeObjectURL(localImages.get(oldest));
+      localImages.delete(oldest);
+    }
+  });
+}
+
+function clearLocalImages() {
+  for (const url of localImages.values()) URL.revokeObjectURL(url);
+  localImages.clear();
+}
+
+export function localImage(originalUrl) { return originalUrl ? localImages.get(originalUrl) ?? null : null; }
+
 // The Blob URLs of a row's files, for the thumbnails of its pending row (IB-34): made once for a row, kept over a
 // reload of the outbox (ready), and revoked when the row leaves.
 export function thumbsOf(row) { return row.thumbs ??= row.files.map(f => URL.createObjectURL(f)); }
@@ -243,6 +272,9 @@ async function post() {
         if (!row.parts.some(p => p.info)) { fail(row, row.parts.map(p => p.error).join('\n')); continue; }   // every file refused: Retry sends them again, and a voice row has nothing else to send
       }
       try {
+        // Register local Blob URLs before the POST leaves: the hub broadcast can arrive and draw the confirmed row
+        // before api.post resolves, so the renderer must find the local image immediately.
+        keepLocalImages(row);
         // A direct message goes by its partner, so the server finds or creates the channel (message-path.md).
         const url = row.partner ? `/api/dm/${encodeURIComponent(row.partner)}/messages` : `/api/channels/${row.channelId}/messages`;
         const message = await api.post(url, { clientId: row.clientId, text: row.text || null, replyToId: row.replyToId, ...mediaOf(row) });
@@ -429,6 +461,7 @@ export const hasQueued = () => queue.length > 0;   // the sign-out confirmation 
 // A sign-out empties the outbox (GEN-05, OF-16).
 export async function clearAll() {
   clearPause();
+  clearLocalImages();
   for (const row of queue) { stop(row, true); forget(row); }   // an upload must not go on, or end, under the next account
   queue = []; loaded = null; await outbox.clear(); publish();
 }

@@ -20,7 +20,9 @@ public class ImageService
     public const int SizeMedium = 800;  // Gallery and single image preview
     public const int SizeLarge = 1600;  // Lightbox (caps very large uploads)
 
-    // All thumbnails are WebP for best compression
+    // Medium thumbnails (800px) use quality 85 for faster timeline loads on slow links;
+    // large lightbox views (1600px), TIFF conversions, and avatars keep quality 90.
+    private static readonly WebpEncoder MediumWebpEncoder = new() { Quality = 85 };
     private static readonly WebpEncoder WebpEncoder = new() { Quality = 90 };
 
     // Skip processing for small files (already optimized)
@@ -240,12 +242,13 @@ public class ImageService
 
     private static async Task SaveThumbnailAsync(Image image, string thumbPath, int size, string originalExtension, bool skipResizing)
     {
+        var encoder = size == SizeMedium ? MediumWebpEncoder : WebpEncoder;
         var width = ThumbnailWidth(image.Width, image.Height, size, skipResizing);
         // Ultra-tall images (e.g. 1x20000 or 2x40000) clamp width to 1 while height stays above MaxWebpSide (16383),
         // which causes WebpEncoder to throw. Clamp both axes independently to [1, MaxWebpSide].
         if (width == image.Width && image.Height <= MaxWebpSide)
         {
-            await image.SaveAsync(thumbPath, WebpEncoder);
+            await image.SaveAsync(thumbPath, encoder);
         }
         else
         {
@@ -267,7 +270,7 @@ public class ImageService
                 Sampler = sampler
             }));
 
-            await resized.SaveAsync(thumbPath, WebpEncoder);
+            await resized.SaveAsync(thumbPath, encoder);
         }
     }
 
