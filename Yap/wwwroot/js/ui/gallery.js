@@ -7,11 +7,16 @@ import * as overlays from './overlays.js';
 import { on } from '../store.js';
 import { localImage } from '../sender.js';
 
-const DOUBLE_TAP_MS = 300, DOUBLE_TAP_PX = 25, DRAG_CLOSE_PX = 120, DRAG_FADE_PX = 300, HINT_MS = 4000;
+const DOUBLE_TAP_MS = 300, DOUBLE_TAP_PX = 25, DRAG_CLOSE_PX = 120, DRAG_FADE_PX = 300, HINT_MS = 4000, COPIED_MS = 2000;
 
 // The installed app on iOS: navigator.standalone is WebKit's own flag for it (web.dev advises it over the user agent).
 // Only there Download goes through the share sheet; see the handler below.
 const SHARE_FILES = navigator.standalone === true && typeof navigator.canShare === 'function';
+
+// Clipboard image writes require a secure context and ClipboardItem support for PNG, the universal clipboard image type.
+const CAN_COPY = typeof navigator.clipboard?.write === 'function'
+  && typeof window.ClipboardItem === 'function'
+  && (typeof ClipboardItem.supports !== 'function' || ClipboardItem.supports('image/png'));
 
 let current = null;   // { modal, close, messageId }
 
@@ -22,12 +27,20 @@ let current = null;   // { modal, close, messageId }
 export function openGallery(images, startIndex = 0, { ownerId = null, onClose = null } = {}) {
   current?.close();
   if (!images.length) return;
+  let currentIndex = Math.max(0, Math.min(startIndex, images.length - 1));
   const modal = clone('t-gallery');
   const strip = modal.querySelector('.gallery-strip');
+  const counter = modal.querySelector('.modal-counter-index');
+  const download = modal.querySelector('.modal-download');
+  const copy = modal.querySelector('.modal-copy');
+  if (!CAN_COPY) copy.remove();
+  const prev = modal.querySelector('.modal-nav.prev'), next = modal.querySelector('.modal-nav.next');
   let closed = false;
   const stages = [];
   const pendingLarge = new Map();   // index -> offscreen Image fetching large; aborted on close
   const upgraded = new Set();       // indices whose large upgrade has already started or is not needed
+  const largeFailed = new Set();    // indices where large failed (e.g. still generating); Download falls back to medium
+  const downloadUrl = index => (!largeFailed.has(index) && images[index].large) || images[index].medium;
 
   // Shows the already-cached medium image right away and upgrades to large offscreen so slow links never stare at a
   // black screen while _1600px.webp downloads. Offscreen decode avoids a blank frame during the src swap.
@@ -53,6 +66,8 @@ export function openGallery(images, startIndex = 0, { ownerId = null, onClose = 
     };
     hi.onerror = () => {
       finish();
+      largeFailed.add(index);
+      if (currentIndex === index && image.medium) download.href = image.medium;
       // Medium stays on screen when large is still being generated or unreachable; stop the spinner if medium also failed.
       if (img.dataset.mediumFailed) stage.classList.remove('loading');
     };
@@ -63,7 +78,7 @@ export function openGallery(images, startIndex = 0, { ownerId = null, onClose = 
     const stage = el('div', { class: 'modal-stage' });
     const local = localImage(image.original);
     const initialSrc = local ?? image.medium ?? image.large;
-    const img = el('img', { src: initialSrc, alt: 'Full size image', draggable: 'false', loading: i === startIndex ? 'eager' : 'lazy' });
+    const img = el('img', { src: initialSrc, alt: 'Full size image', draggable: 'false', loading: i === currentIndex ? 'eager' : 'lazy' });
     if (!(img.complete && img.naturalWidth)) stage.classList.add('loading');
     img.addEventListener('load', () => stage.classList.remove('loading'));
     img.addEventListener('error', () => {
@@ -85,23 +100,34 @@ export function openGallery(images, startIndex = 0, { ownerId = null, onClose = 
     stages.push(stage);
     return stage;
   }));
-  if (images.length === 1) { modal.querySelector('.modal-nav.prev').remove(); modal.querySelector('.modal-nav.next').remove(); modal.querySelector('.modal-counter').remove(); }   // TL-24
+  if (images.length === 1) { prev.remove(); next.remove(); modal.querySelector('.modal-counter').remove(); }   // TL-24
   else modal.querySelector('.modal-counter-total').textContent = String(images.length);
 
-  const counter = modal.querySelector('.modal-counter-index');
-  const download = modal.querySelector('.modal-download');
-  const prev = modal.querySelector('.modal-nav.prev'), next = modal.querySelector('.modal-nav.next');
   const step = dir => strip.scrollBy({ left: dir * strip.clientWidth, behavior: 'smooth' });
   const visible = () => strip.children[Math.round(strip.scrollLeft / strip.clientWidth)];
+
+  const hint = modal.querySelector('.modal-hint');
+  let hintTimer = null, copyTimer = null, copyToken = 0, native = false;
+  const showHint = (text, ms = HINT_MS) => {
+    hint.textContent = text;
+    hint.hidden = false;
+    clearTimeout(hintTimer);
+    hintTimer = setTimeout(() => { hint.hidden = true; }, ms);
+  };
+  const clearCopyState = () => {
+    clearTimeout(copyTimer);
+    if (CAN_COPY) copy.classList.remove('copied');
+  };
 
   modal.addEventListener('click', e => {
     if (e.target.closest('.modal-nav.prev')) step(-1);
     else if (e.target.closest('.modal-nav.next')) step(1);
     else if (e.target.closest('.modal-fill')) toggleFill(visible());
-    else if (!e.target.closest('img, video, .modal-download')) close();   // the backdrop, the counter or × (TL-27); Download keeps the viewer open
+    else if (e.target.closest('.modal-copy')) copyCurrent();
+    else if (!e.target.closest('img, video, .modal-download')) close();   // the backdrop, the counter or × (TL-27); Download and Copy keep the viewer open
   });
-  // A long press or a right click on the picture opens no browser menu, on a phone or on a PC: the Download
-  // control is the one way to save (TL-24). The row's pictures do the same (MR-53).
+  // A long press or a right click on the picture opens no browser menu, on a phone or on a PC: the Download and Copy
+  // controls replace it (TL-24). The row's pictures do the same (MR-53).
   modal.addEventListener('contextmenu', e => { if (e.target.closest('img')) e.preventDefault(); });
 
   // The installed app on iOS has no download manager: the download attribute shows the Quick Look page there, a file
@@ -109,29 +135,59 @@ export function openGallery(images, startIndex = 0, { ownerId = null, onClose = 
   // is the way: "Save Image" puts it in Photos. Safari allows share() only inside the tap, and a fetch keeps the tap
   // alive for a short time only (WebKit bug 197779), so a slow file ends in NotAllowedError. The file is kept, a hint
   // asks for a second tap, and that tap shares the ready file at once. Everywhere else the link downloads as is.
-  const ready = new Map();   // original url → File, once fetched
-  const hint = modal.querySelector('.modal-hint');
-  let hintTimer = null, native = false;
-  const showHint = () => { hint.hidden = false; clearTimeout(hintTimer); hintTimer = setTimeout(() => { hint.hidden = true; }, HINT_MS); };
+  const ready = new Map();   // index -> File, once fetched
   const fallback = () => { native = true; download.click(); native = false; };   // no file sharing on this WebKit: the Quick Look page beats nothing
   const share = file => navigator.share({ files: [file] }).catch(err => {
-    if (err.name === 'NotAllowedError') showHint();   // the tap expired during the fetch
+    if (err.name === 'NotAllowedError') showHint('Ready. Tap again to save.');   // the tap expired during the fetch
     else if (err.name !== 'AbortError') fallback();   // AbortError: the sheet was dismissed
   });
   download.addEventListener('click', e => {
     if (!SHARE_FILES || native) return;
     e.preventDefault();
     hint.hidden = true;
-    const url = download.href;
-    if (ready.has(url)) { share(ready.get(url)); return; }
+    const index = currentIndex;
+    if (ready.has(index)) { share(ready.get(index)); return; }
     if (download.classList.contains('busy')) return;   // a tap during the fetch
     download.classList.add('busy');
-    fetch(url).then(r => r.ok ? r.blob() : Promise.reject(new Error(r.statusText))).then(blob => {   // a 404 page is no picture to share
-      const file = new File([blob], url.split('/').pop(), { type: blob.type });
-      ready.set(url, file);
-      if (download.href === url) return share(file);   // the user may have swiped on meanwhile
+    fetchImageFile(images[index]).then(file => {
+      ready.set(index, file);
+      if (currentIndex === index) return share(file);   // the user may have swiped on meanwhile
     }).catch(() => {}).finally(() => download.classList.remove('busy'));
   });
+
+  function copyCurrent() {
+    if (!CAN_COPY || copy.classList.contains('busy')) return;
+    const index = currentIndex;
+    const image = images[index];
+    const stageImg = stages[index]?.querySelector('img');
+    const mine = ++copyToken;
+    clearCopyState();
+    hint.hidden = true;
+    copy.classList.add('busy');
+
+    // Call clipboard.write synchronously inside the click handler with a Promise<Blob>: Safari on macOS and iOS rejects
+    // with NotAllowedError if any await runs before clipboard.write(). Convert the large WebP to image/png because
+    // browsers and OS clipboards reject image/webp in ClipboardItem.
+    const pngPromise = imageToPngForCopy(image, stageImg);
+    let write;
+    try {
+      write = navigator.clipboard.write([new ClipboardItem({ 'image/png': pngPromise })]);
+    } catch (err) {
+      pngPromise.catch(() => {});   // avoid an unhandled rejection if ClipboardItem threw synchronously
+      write = Promise.reject(err);
+    }
+    write.then(() => {
+      if (closed || mine !== copyToken || currentIndex !== index) return;
+      copy.classList.add('copied');
+      showHint('Copied', COPIED_MS);
+      copyTimer = setTimeout(() => copy.classList.remove('copied'), COPIED_MS);
+    }, () => {
+      if (closed || mine !== copyToken) return;
+      showHint('Could not copy', COPIED_MS);
+    }).finally(() => {
+      if (mine === copyToken) copy.classList.remove('busy');
+    });
+  }
   const keys = e => {
     if (e.key === 'ArrowRight') { e.preventDefault(); step(1); }
     else if (e.key === 'ArrowLeft') { e.preventDefault(); step(-1); }
@@ -185,31 +241,46 @@ export function openGallery(images, startIndex = 0, { ownerId = null, onClose = 
   modal.addEventListener('pointerup', endDrag);
   modal.addEventListener('pointercancel', endDrag);
 
+  function syncStage(index) {
+    const switched = index !== currentIndex;
+    currentIndex = index;
+    if (counter) counter.textContent = String(index + 1);
+    download.href = downloadUrl(index);   // the large WebP, with medium fallback if large is unavailable (TL-24)
+    if (prev.isConnected) prev.hidden = index === 0;
+    if (next.isConnected) next.hidden = index === stages.length - 1;
+    if (switched) {
+      copyToken++;
+      clearCopyState();
+      if (CAN_COPY) copy.classList.remove('busy');
+      hint.hidden = true;
+    }
+  }
+
   // the counter and the end controls follow the stage in view (TL-25): no loop, so the control that would
   // lead past an end is hidden rather than shown as a button that does nothing
   const watcher = new IntersectionObserver(entries => {
     for (const entry of entries) {
       if (entry.isIntersecting) {
         const index = stages.indexOf(entry.target);
-        if (counter) counter.textContent = String(index + 1);
-        download.href = images[index].original;   // the file as uploaded, under its own name (TL-24)
-        if (prev) prev.hidden = index === 0;
-        if (next) next.hidden = index === stages.length - 1;
+        syncStage(index);
         upgrade(index);
       }
       else entry.target.classList.remove('fill', 'fill-w');   // a swipe lands on fit, like every native viewer
     }
   }, { root: strip, threshold: 0.6 });
 
+  syncStage(currentIndex);
   const active = document.activeElement;   // the viewer never moves the focus (TL-28)
   document.body.append(modal);
-  strip.scrollLeft = startIndex * strip.clientWidth;
-  upgrade(startIndex);
+  strip.scrollLeft = currentIndex * strip.clientWidth;
+  upgrade(currentIndex);
   stages.forEach(s => watcher.observe(s));
 
   const closeLayer = overlays.open({ element: modal, outsideCloses: false, onClose: () => teardown() });
   function teardown() {
     if (closed) return; closed = true;
+    clearTimeout(hintTimer);
+    clearTimeout(copyTimer);
     for (const hi of pendingLarge.values()) { hi.onload = hi.onerror = null; hi.src = ''; }
     pendingLarge.clear();
     document.removeEventListener('keydown', keys);
@@ -223,6 +294,74 @@ export function openGallery(images, startIndex = 0, { ownerId = null, onClose = 
   function close() { closeLayer(); }
   current = { modal, close, messageId: ownerId };
   return close;
+}
+
+async function tryFetch(url) {
+  try {
+    const r = await fetch(url);
+    return r.ok ? r : null;
+  } catch {
+    return null;
+  }
+}
+
+async function fetchImageFile(image) {
+  let target = image.large || image.medium;
+  let r = target ? await tryFetch(target) : null;
+  if (!r && image.medium && target !== image.medium) {
+    // The large file may still be generating on the server or uncached while offline; fall back to medium.
+    target = image.medium;
+    r = await tryFetch(target);
+  }
+  if (!r) throw new Error('Image unavailable');   // a 404 page or network error is no picture to share or copy
+  const blob = await r.blob();
+  const name = new URL(target, location.href).pathname.split('/').pop() || 'image.webp';
+  return new File([blob], name, { type: blob.type || 'image/webp' });
+}
+
+function drawImageToPngBlob(img) {
+  const canvas = document.createElement('canvas');
+  canvas.width = img.naturalWidth;
+  canvas.height = img.naturalHeight;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return Promise.reject(new Error('No 2d context'));
+  ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+  return new Promise((resolve, reject) => {
+    canvas.toBlob(blob => {
+      // Release the backing store immediately; iOS WebKit caps total canvas memory across a page.
+      canvas.width = 0;
+      canvas.height = 0;
+      if (!blob) { reject(new Error('Canvas encode failed')); return; }
+      resolve(blob.type === 'image/png' ? blob : new Blob([blob], { type: 'image/png' }));
+    }, 'image/png');
+  });
+}
+
+async function imageToPngForCopy(image, stageImg) {
+  const target = image.large || image.medium;
+  // Fast path: reuse the stage image when it already displays the large WebP, avoiding another fetch or decode.
+  if (stageImg && target && stageImg.getAttribute('src') === target && stageImg.complete && stageImg.naturalWidth > 0) {
+    return drawImageToPngBlob(stageImg);
+  }
+  try {
+    const file = await fetchImageFile(image);
+    const objectUrl = URL.createObjectURL(file);
+    try {
+      const fresh = new Image();
+      fresh.src = objectUrl;
+      await new Promise((resolve, reject) => {
+        fresh.addEventListener('load', resolve, { once: true });
+        fresh.addEventListener('error', () => reject(new Error('Image decode failed')), { once: true });
+      });
+      return await drawImageToPngBlob(fresh);
+    } finally {
+      URL.revokeObjectURL(objectUrl);
+    }
+  } catch (err) {
+    // Offline fallback when neither server variant is cached, e.g. a freshly uploaded local Blob URL.
+    if (stageImg?.complete && stageImg.naturalWidth > 0) return drawImageToPngBlob(stageImg);
+    throw err;
+  }
 }
 
 // A deleted message, a switch or a jump that replaces the rows closes the viewer (TL-29, TL-41).

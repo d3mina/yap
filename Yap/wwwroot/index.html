@@ -896,8 +896,9 @@
             <button class="modal-nav next" type="button" title="Next">›</button>
             <div class="modal-counter"><span class="modal-counter-index"></span> / <span class="modal-counter-total"></span></div>
             <button class="modal-fill" type="button" title="Fill screen"></button>
+            <button class="modal-copy" type="button" title="Copy image" aria-label="Copy image"></button>
             <a class="modal-download" download title="Download" aria-label="Download"></a>   <!-- href follows the stage in view (TL-24) -->
-            <div class="modal-hint" hidden>Ready. Tap again to save.</div>   <!-- the installed app on iOS, when the file took long (gallery.js) -->
+            <div class="modal-hint" role="status" hidden></div>   <!-- iOS save hint or copy feedback (gallery.js) -->
             <button class="modal-close" type="button" title="Close">×</button>
         </div>
     </template>
