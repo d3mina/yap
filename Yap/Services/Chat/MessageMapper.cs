@@ -30,12 +30,15 @@ public sealed class MessageMapper(ChatService chat, GifService gifs, UserService
     /// <summary>The wire name of a system line; null for a message (MR-80, <see cref="MessageDto.Kind"/>).</summary>
     private static string? Kind(MessageKind kind) => kind switch { MessageKind.Pin => "pin", _ => null };
 
-    /// <summary>The row's picture with the size of the file it shows, so the row has its box before the file loads.</summary>
+    /// <summary>The row's picture with its size, optional 360px preview, and inline ThumbHash placeholder.</summary>
     private ImageDto Image(string url)
     {
         var medium = ImageService.GetMediumUrl(url);
         var size = sizes.Of(medium);
-        return new ImageDto(url, medium, ImageService.GetLargeUrl(url), size?.Width, size?.Height);
+        var previewCandidate = ImageService.GetPreviewUrl(url);
+        var preview = sizes.HasFile(previewCandidate) ? previewCandidate : null;
+        var thumbHash = size is not null ? sizes.ThumbHashOf(medium, preview) : null;
+        return new ImageDto(url, medium, ImageService.GetLargeUrl(url), size?.Width, size?.Height, preview, thumbHash);
     }
 
     private VideoDto Video(string url)

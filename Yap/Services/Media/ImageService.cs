@@ -8,25 +8,28 @@ using SixLabors.ImageSharp.Processing;
 namespace Yap.Services.Media;
 
 /// <summary>
-/// - Generates WebP thumbnails on upload at two sizes: 800px (gallery) and 1600px (lightbox)
+/// - Generates WebP thumbnails on upload at three sizes: 360px (fast preview), 800px (gallery), and 1600px (lightbox)
 /// - Uses SixLabors.ImageSharp for cross-platform image processing
-/// - Smart resampling: Lanczos3 for photos, Box for screenshots/graphics
-/// - A small file (<500KB) keeps its size and is only converted to WebP, within the limits of ThumbnailWidth
+/// - Smart resampling: Lanczos3 for photos, Box for screenshots and graphics
+/// - Resizes every image that exceeds the target dimensions, regardless of input byte size
 /// - Auto-orients images based on EXIF data
 /// </summary>
 public class ImageService
 {
     // Available sizes for different use cases
+    public const int SizePreview = 360; // Lightweight fast preview (~6-15 KB) for slow links and dense grids
     public const int SizeMedium = 800;  // Gallery and single image preview
     public const int SizeLarge = 1600;  // Lightbox (caps very large uploads)
 
-    // Medium thumbnails (800px) use quality 85 for faster timeline loads on slow links;
-    // large lightbox views (1600px), TIFF conversions, and avatars keep quality 90.
+    // Preview thumbnails (360px) use quality 68 so a slow link paints a clear image quickly;
+    // medium thumbnails (800px) use quality 85; large lightbox views (1600px), TIFF conversions, and avatars keep 90.
+    private static readonly WebpEncoder PreviewWebpEncoder = new() { Quality = 68 };
     private static readonly WebpEncoder MediumWebpEncoder = new() { Quality = 85 };
     private static readonly WebpEncoder WebpEncoder = new() { Quality = 90 };
 
-    // Skip processing for small files (already optimized)
-    private const int SmallFileThreshold = 500 * 1024; // 500 KB
+    // Cap portrait photo height to 800px on medium (600x800 for 3:4, 450x800 for 9:16), cutting bytes 2x-3x
+    // while keeping tall scrolling screenshots (> 2.2:1) width-capped so text remains legible.
+    private const double PortraitFitMaxAspect = 2.2;
 
     // One decode at a time. A message with several pictures completes its uploads together, and four
     // concurrent decodes of 1500 px images took the process down on a Windows dev machine (2026-10-15)
@@ -174,7 +177,7 @@ public class ImageService
     {
         try
         {
-            var (directory, filename, originalExtension, skipResizing) = GetFileInfo(originalPath);
+            var (directory, filename, originalExtension) = GetFileInfo(originalPath);
             var thumbPath = Path.Combine(directory, $"{filename}_{size}px.webp");
 
             if (File.Exists(thumbPath)) return true;
@@ -198,7 +201,14 @@ public class ImageService
                 using var image = await Image.LoadAsync(options, originalPath);
                 image.Mutate(x => x.AutoOrient());
 
-                try { await SaveThumbnailAsync(image, thumbPath, size, originalExtension, skipResizing); }
+                int savedW, savedH;
+                string? thumbHash = null;
+                string? previewUrl = null;
+                try
+                {
+                    (savedW, savedH, thumbHash, previewUrl) = await SaveThumbnailAsync(
+                        image, thumbPath, directory, filename, size, originalExtension);
+                }
                 catch
                 {
                     // An encoder that throws leaves the file it began. That file is no picture, the row shows it as
@@ -206,7 +216,10 @@ public class ImageService
                     try { File.Delete(thumbPath); } catch { }
                     throw;
                 }
-                return File.Exists(thumbPath) && new FileInfo(thumbPath).Length > 0;
+                if (!File.Exists(thumbPath) || new FileInfo(thumbPath).Length == 0) return false;
+                if (size == SizeMedium)
+                    _sizes?.Seed($"/uploads/{filename}_{SizeMedium}px.webp", savedW, savedH, thumbHash, previewUrl);
+                return true;
             }
             finally { Gate.Release(); }
         }
@@ -217,22 +230,23 @@ public class ImageService
         }
     }
 
-    private static (string Directory, string Filename, string Extension, bool SkipResizing) GetFileInfo(string originalPath)
+    private static (string Directory, string Filename, string Extension) GetFileInfo(string originalPath)
     {
         var directory = Path.GetDirectoryName(originalPath)!;
         var filename = Path.GetFileNameWithoutExtension(originalPath);
         var extension = Path.GetExtension(originalPath).ToLowerInvariant();
-        var skipResizing = new FileInfo(originalPath).Length < SmallFileThreshold;
-        return (directory, filename, extension, skipResizing);
+        return (directory, filename, extension);
     }
 
-    /// <summary>The width of a thumbnail: the picture's own for a small file and for a narrow picture, else
-    /// <paramref name="size"/>. Neither rule looks at the height, and a small file can hold any number of pixels (one
-    /// colour compresses to almost nothing), so the result also stays within <see cref="MaxThumbnailPixels"/>, and
-    /// neither side of the thumbnail is longer than <see cref="MaxWebpSide"/>.</summary>
-    internal static int ThumbnailWidth(int imageWidth, int imageHeight, int size, bool smallFile)
+    /// <summary>The width of a thumbnail: the picture's own when narrow, else <paramref name="size"/>. Medium
+    /// portrait photos (aspect ratio up to 2.2:1) also cap height to <see cref="SizeMedium"/> so tall phone shots
+    /// stay light in the timeline without shrinking long screenshots. The result stays within
+    /// <see cref="MaxThumbnailPixels"/> and <see cref="MaxWebpSide"/>.</summary>
+    internal static int ThumbnailWidth(int imageWidth, int imageHeight, int size)
     {
-        var width = smallFile || imageWidth <= size ? imageWidth : size;
+        var width = imageWidth <= size ? imageWidth : size;
+        if (size == SizeMedium && imageHeight > imageWidth && (double)imageHeight / imageWidth <= PortraitFitMaxAspect)
+            width = Math.Min(width, (int)Math.Round((double)size * imageWidth / imageHeight));
         var pixels = (long)width * width * imageHeight / imageWidth;
         if (pixels > MaxThumbnailPixels) width = (int)(width * Math.Sqrt((double)MaxThumbnailPixels / pixels));
         width = Math.Min(width, MaxWebpSide);                                           // a wide picture
@@ -240,37 +254,73 @@ public class ImageService
         return Math.Max(1, width);
     }
 
-    private static async Task SaveThumbnailAsync(Image image, string thumbPath, int size, string originalExtension, bool skipResizing)
+    private static async Task<(int Width, int Height, string? ThumbHash, string? PreviewUrl)> SaveThumbnailAsync(
+        Image image, string thumbPath, string directory, string filename, int size, string originalExtension)
     {
         var encoder = size == SizeMedium ? MediumWebpEncoder : WebpEncoder;
-        var width = ThumbnailWidth(image.Width, image.Height, size, skipResizing);
+        var width = ThumbnailWidth(image.Width, image.Height, size);
         // Ultra-tall images (e.g. 1x20000 or 2x40000) clamp width to 1 while height stays above MaxWebpSide (16383),
         // which causes WebpEncoder to throw. Clamp both axes independently to [1, MaxWebpSide].
-        if (width == image.Width && image.Height <= MaxWebpSide)
+        Image target = image;
+        Image? resized = null;
+        try
         {
-            await image.SaveAsync(thumbPath, encoder);
-        }
-        else
-        {
-            var scale = Math.Min((double)width / image.Width, (double)MaxWebpSide / image.Height);
-            var targetWidth = Math.Clamp((int)Math.Round(image.Width * scale), 1, MaxWebpSide);
-            var targetHeight = Math.Clamp((int)Math.Round(image.Height * scale), 1, MaxWebpSide);
-
-            // Use different resamplers based on original format:
-            // - Lanczos3 for photos (jpg/webp) - smooth gradients
-            // - Box for screenshots/graphics (png/gif) - preserves sharp edges
-            var sampler = originalExtension is ".png" or ".gif"
-                ? KnownResamplers.Box
-                : KnownResamplers.Lanczos3;
-
-            using var resized = image.Clone(x => x.Resize(new ResizeOptions
+            if (width != image.Width || image.Height > MaxWebpSide)
             {
-                Size = new Size(targetWidth, targetHeight),
-                Mode = ResizeMode.Stretch,
-                Sampler = sampler
-            }));
+                var scale = Math.Min((double)width / image.Width, (double)MaxWebpSide / image.Height);
+                var targetWidth = Math.Clamp((int)Math.Round(image.Width * scale), 1, MaxWebpSide);
+                var targetHeight = Math.Clamp((int)Math.Round(image.Height * scale), 1, MaxWebpSide);
 
-            await resized.SaveAsync(thumbPath, encoder);
+                // Use different resamplers based on original format:
+                // - Lanczos3 for photos (jpg/webp) - smooth gradients
+                // - Box for screenshots/graphics (png/gif) - preserves sharp edges
+                var sampler = originalExtension is ".png" or ".gif"
+                    ? KnownResamplers.Box
+                    : KnownResamplers.Lanczos3;
+
+                resized = image.Clone(x => x.Resize(new ResizeOptions
+                {
+                    Size = new Size(targetWidth, targetHeight),
+                    Mode = ResizeMode.Stretch,
+                    Sampler = sampler
+                }));
+                target = resized;
+            }
+
+            await target.SaveAsync(thumbPath, encoder);
+
+            if (size != SizeMedium) return (target.Width, target.Height, null, null);
+
+            // Compute ThumbHash and the lightweight 360px preview right from the already-oriented image (no second decode).
+            var thumbHash = ThumbHash.Encode(target);
+            string? previewUrl = null;
+            if (target.Width > SizePreview || target.Height > SizePreview)
+            {
+                var previewPath = Path.Combine(directory, $"{filename}_{SizePreview}px.webp");
+                try
+                {
+                    using var preview = target.Clone(x => x.Resize(new ResizeOptions
+                    {
+                        Size = new Size(SizePreview, SizePreview),
+                        Mode = ResizeMode.Max,
+                        Sampler = originalExtension is ".png" or ".gif" ? KnownResamplers.Box : KnownResamplers.Lanczos3
+                    }));
+                    await preview.SaveAsync(previewPath, PreviewWebpEncoder);
+                    if (File.Exists(previewPath) && new FileInfo(previewPath).Length > 0)
+                        previewUrl = $"/uploads/{filename}_{SizePreview}px.webp";
+                }
+                catch
+                {
+                    // Preview failure is non-fatal because the medium 800px WebP is already on disk.
+                    try { File.Delete(previewPath); } catch { }
+                }
+            }
+
+            return (target.Width, target.Height, thumbHash, previewUrl);
+        }
+        finally
+        {
+            resized?.Dispose();
         }
     }
 
@@ -295,14 +345,20 @@ public class ImageService
     }
 
     // Convenience methods for common sizes
+    public static string GetPreviewUrl(string originalUrl) => GetSizedUrl(originalUrl, SizePreview);
     public static string GetMediumUrl(string originalUrl) => GetSizedUrl(originalUrl, SizeMedium);
     public static string GetLargeUrl(string originalUrl) => GetSizedUrl(originalUrl, SizeLarge);
 
     // Profile picture settings
     private const int ProfilePictureSize = 128;
     private readonly string _profiles;
+    private readonly MediaSizes? _sizes;
 
-    public ImageService(UploadPaths uploads) => _profiles = uploads.Profiles;
+    public ImageService(UploadPaths uploads, MediaSizes? sizes = null)
+    {
+        _profiles = uploads.Profiles;
+        _sizes = sizes;
+    }
 
     /// <summary>
     /// Generates a profile picture thumbnail (128px square WebP).

@@ -64,11 +64,33 @@
     transition: none;           /* the picture follows the finger with no lag */
 }
 
+/* Blurred ThumbHash placeholder inside the stage while the initial lightbox image has not loaded yet. */
+.modal-stage.loading.has-thumbhash::before {
+    content: '';
+    position: absolute;
+    inset: 7.5%;
+    margin: auto;
+    width: min(85vw, calc(var(--w, 800) * var(--fit-scale, 1) * 1px), calc(85vh * var(--w, 4) / var(--h, 3)));
+    aspect-ratio: var(--w, 4) / var(--h, 3);
+    max-width: 85%;
+    max-height: 85%;
+    background-image: var(--thumbhash);
+    background-size: cover;
+    background-position: center;
+    filter: blur(10px);
+    pointer-events: none;
+}
+
+.modal-stage.loading.has-thumbhash img {
+    opacity: 0;
+}
+
 /* Delayed loading spinner over the dark modal backdrop when a person taps an image that has not finished loading yet.
    Uses translucent white instead of theme tokens because .image-modal is always black in light and dark themes. */
 .modal-stage.loading::after {
     content: '';
     position: absolute;
+    z-index: 2;
     top: 50%;
     left: 50%;
     width: 32px;
@@ -82,12 +104,31 @@
     animation: spin 0.7s linear infinite, modal-spinner-in 0.01s linear 0.4s forwards;
 }
 
+/* Subtle bottom-left corner spinner when a preview or medium photo is already visible and full 1600px HD is still
+   downloading in the background. Hidden for the first 400 ms so fast connections never see it. */
+.modal-stage.upgrading:not(.loading)::after {
+    content: '';
+    position: absolute;
+    z-index: 2;
+    bottom: 24px;
+    left: 24px;
+    width: 18px;
+    height: 18px;
+    border: 2px solid rgba(255, 255, 255, 0.25);
+    border-top-color: rgba(255, 255, 255, 0.85);
+    border-radius: 50%;
+    pointer-events: none;
+    opacity: 0;
+    animation: spin 0.7s linear infinite, modal-spinner-in 0.01s linear 0.4s forwards;
+}
+
 @keyframes modal-spinner-in {
     to { opacity: 1; }
 }
 
 @media (prefers-reduced-motion: reduce) {
-    .modal-stage.loading::after {
+    .modal-stage.loading::after,
+    .modal-stage.upgrading:not(.loading)::after {
         animation: modal-spinner-in 0.01s linear 0.4s forwards;
     }
 }
@@ -104,6 +145,14 @@
     -webkit-touch-callout: none;
     -webkit-user-select: none;
     user-select: none;
+}
+
+/* While showing a smaller 360px/800px placeholder and upgrading to 1600px large, hold the same fit-box size so a
+   large laptop screen does not jump bigger when the 1600px file arrives. */
+.modal-stage.upgrading.sized:not(.fill) img {
+    width: min(85vw, calc(var(--w) * var(--fit-scale, 1) * 1px), calc(85vh * var(--w) / var(--h)));
+    height: auto;
+    aspect-ratio: var(--w) / var(--h);
 }
 
 /* ---- Fill: the picture covers the viewport, native scroll is the pan ---- */
@@ -265,6 +314,22 @@
     .modal-stage img {
         max-width: 100%;
         max-height: 100%;
+    }
+
+    .modal-stage.upgrading.sized:not(.fill) img {
+        width: min(100vw, calc(var(--w) * var(--fit-scale, 1) * 1px), calc(100dvh * var(--w) / var(--h)));
+    }
+
+    .modal-stage.loading.has-thumbhash::before {
+        inset: 0;
+        width: min(100vw, calc(var(--w, 800) * var(--fit-scale, 1) * 1px), calc(100dvh * var(--w, 4) / var(--h, 3)));
+        max-width: 100%;
+        max-height: 100%;
+    }
+
+    .modal-stage.upgrading:not(.loading)::after {
+        bottom: 14px;
+        left: 14px;
     }
 
     .modal-close,

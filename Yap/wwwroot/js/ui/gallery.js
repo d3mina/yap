@@ -6,8 +6,10 @@ import { clone, el } from '../render/dom.js';
 import * as overlays from './overlays.js';
 import { on } from '../store.js';
 import { localImage } from '../sender.js';
+import { thumbHashUrl, markLoaded, isLoaded, pauseUpgrades, resumeUpgrades } from '../render/thumbhash.js';
 
 const DOUBLE_TAP_MS = 300, DOUBLE_TAP_PX = 25, DRAG_CLOSE_PX = 120, DRAG_FADE_PX = 300, HINT_MS = 4000, COPIED_MS = 2000;
+const LARGE_RETRY_DELAYS = [1500, 3000];   // _1600px.webp encodes asynchronously right after upload
 
 // The installed app on iOS: navigator.standalone is WebKit's own flag for it (web.dev advises it over the user agent).
 // Only there Download goes through the share sheet; see the handler below.
@@ -37,64 +39,119 @@ export function openGallery(images, startIndex = 0, { ownerId = null, onClose = 
   const prev = modal.querySelector('.modal-nav.prev'), next = modal.querySelector('.modal-nav.next');
   let closed = false;
   const stages = [];
-  const pendingLarge = new Map();   // index -> offscreen Image fetching large; aborted on close
-  const upgraded = new Set();       // indices whose large upgrade has already started or is not needed
-  const largeFailed = new Set();    // indices where large failed (e.g. still generating); Download falls back to medium
+  const pendingLarge = new Map();   // index -> offscreen Image fetching large/medium; aborted on close
+  const retryTimers = new Set();    // delayed retry timers for freshly uploaded large images; cleared on close
+  const upgraded = new Set();       // indices whose upgrade has already started or is not needed
+  const largeFailed = new Set();    // indices where large failed after retries; Download falls back to medium
   const downloadUrl = index => (!largeFailed.has(index) && images[index].large) || images[index].medium;
 
-  // Shows the already-cached medium image right away and upgrades to large offscreen so slow links never stare at a
-  // black screen while _1600px.webp downloads. Offscreen decode avoids a blank frame during the src swap.
+  // Shows the sharpest already-cached tier right away (local blob, large, medium, or 360px preview) and upgrades to
+  // large offscreen so slow links never stare at a black screen. Retries briefly if _1600px.webp is still encoding.
   function upgrade(index) {
     if (closed || upgraded.has(index)) return;
     const image = images[index];
     const stage = stages[index];
     const img = stage?.querySelector('img');
     if (!image || !img) return;
-    if (localImage(image.original) || !image.large || image.large === image.medium) { upgraded.add(index); return; }
+    const targetLarge = image.large ?? image.medium;
+    if (localImage(image.original) || !targetLarge || img.getAttribute('src') === targetLarge) {
+      upgraded.add(index);
+      stage.classList.remove('upgrading');
+      return;
+    }
     upgraded.add(index);
-    const hi = new Image();
-    pendingLarge.set(index, hi);
-    const finish = () => { if (pendingLarge.get(index) === hi) pendingLarge.delete(index); };
-    hi.onload = () => {
-      finish();
-      const decoded = hi.decode ? hi.decode().catch(() => {}) : Promise.resolve();
-      decoded.then(() => {
-        if (closed) return;
-        img.src = image.large;
-        stage.classList.remove('loading');
-      });
+    stage.classList.add('upgrading');
+
+    const loadUrl = (url, attempt, fallbackMedium) => {
+      if (closed || !url) { stage.classList.remove('upgrading'); return; }
+      const hi = new Image();
+      pendingLarge.set(index, hi);
+      const finish = () => { if (pendingLarge.get(index) === hi) pendingLarge.delete(index); };
+      hi.onload = () => {
+        finish();
+        const decoded = hi.decode ? hi.decode().catch(() => {}) : Promise.resolve();
+        decoded.then(() => {
+          if (closed) return;
+          markLoaded(url);
+          img.src = url;
+          stage.classList.remove('loading', 'upgrading');
+        });
+      };
+      hi.onerror = () => {
+        finish();
+        const delay = LARGE_RETRY_DELAYS[attempt];
+        if (!closed && delay && navigator.onLine && url === image.large) {
+          const timer = setTimeout(() => { retryTimers.delete(timer); loadUrl(url, attempt + 1, fallbackMedium); }, delay);
+          retryTimers.add(timer);
+          return;
+        }
+        if (url === image.large) {
+          largeFailed.add(index);
+          if (currentIndex === index && image.medium) download.href = image.medium;
+        }
+        // If large stayed unavailable while showing the 360px preview, upgrade to 800px medium instead.
+        if (!closed && fallbackMedium && img.getAttribute('src') !== fallbackMedium) {
+          loadUrl(fallbackMedium, LARGE_RETRY_DELAYS.length, null);
+          return;
+        }
+        stage.classList.remove('upgrading');
+        if (img.dataset.initialFailed) stage.classList.remove('loading');
+      };
+      hi.src = url;
     };
-    hi.onerror = () => {
-      finish();
-      largeFailed.add(index);
-      if (currentIndex === index && image.medium) download.href = image.medium;
-      // Medium stays on screen when large is still being generated or unreachable; stop the spinner if medium also failed.
-      if (img.dataset.mediumFailed) stage.classList.remove('loading');
-    };
-    hi.src = image.large;
+
+    const fallbackMedium = image.medium && image.medium !== targetLarge ? image.medium : null;
+    loadUrl(targetLarge, 0, fallbackMedium);
   }
 
   strip.append(...images.map((image, i) => {
     const stage = el('div', { class: 'modal-stage' });
     const local = localImage(image.original);
-    const initialSrc = local ?? image.medium ?? image.large;
+    const initialSrc = local
+      ?? (isLoaded(image.large) ? image.large
+        : isLoaded(image.medium) ? image.medium
+        : image.preview ?? image.medium ?? image.large);
+    if (image.width && image.height) {
+      stage.classList.add('sized');
+      const fitScale = Math.max(image.width, image.height) >= 800 ? 2 : 1;
+      stage.style.setProperty('--w', String(image.width));
+      stage.style.setProperty('--h', String(image.height));
+      stage.style.setProperty('--fit-scale', String(fitScale));
+    }
+    if (!local && image.thumbHash) {
+      const placeholder = thumbHashUrl(image.thumbHash);
+      if (placeholder) {
+        stage.classList.add('has-thumbhash');
+        stage.style.setProperty('--thumbhash', `url("${placeholder}")`);
+      }
+    }
     const img = el('img', { src: initialSrc, alt: 'Full size image', draggable: 'false', loading: i === currentIndex ? 'eager' : 'lazy' });
     if (!(img.complete && img.naturalWidth)) stage.classList.add('loading');
-    img.addEventListener('load', () => stage.classList.remove('loading'));
+    else if (initialSrc === image.medium || initialSrc === image.large) markLoaded(initialSrc);
+    if (!local && image.large && initialSrc !== image.large) stage.classList.add('upgrading');
+    img.addEventListener('load', () => {
+      stage.classList.remove('loading');
+      const current = img.getAttribute('src');
+      if (current === image.medium || current === image.large) markLoaded(current);
+    });
     img.addEventListener('error', () => {
       if (img.src.startsWith('blob:')) {
-        img.src = image.medium ?? image.large;
+        img.src = image.preview ?? image.medium ?? image.large;
         upgraded.delete(i);
         upgrade(i);
         return;
       }
-      if (image.large && image.large !== image.medium && img.getAttribute('src') === image.medium) {
-        img.dataset.mediumFailed = '1';
+      if (image.preview && img.getAttribute('src') === image.preview && image.medium) {
+        img.src = image.medium;
+        return;
+      }
+      if (image.large && img.getAttribute('src') !== image.large) {
+        img.dataset.initialFailed = '1';
         upgrade(i);
         if (!pendingLarge.has(i)) stage.classList.remove('loading');
         return;
       }
-      stage.classList.remove('loading');
+      stage.classList.remove('loading', 'upgrading');
     });
     stage.append(img);
     stages.push(stage);
@@ -271,6 +328,7 @@ export function openGallery(images, startIndex = 0, { ownerId = null, onClose = 
 
   syncStage(currentIndex);
   const active = document.activeElement;   // the viewer never moves the focus (TL-28)
+  pauseUpgrades();
   document.body.append(modal);
   strip.scrollLeft = currentIndex * strip.clientWidth;
   upgrade(currentIndex);
@@ -281,6 +339,9 @@ export function openGallery(images, startIndex = 0, { ownerId = null, onClose = 
     if (closed) return; closed = true;
     clearTimeout(hintTimer);
     clearTimeout(copyTimer);
+    resumeUpgrades();
+    for (const timer of retryTimers) clearTimeout(timer);
+    retryTimers.clear();
     for (const hi of pendingLarge.values()) { hi.onload = hi.onerror = null; hi.src = ''; }
     pendingLarge.clear();
     document.removeEventListener('keydown', keys);
