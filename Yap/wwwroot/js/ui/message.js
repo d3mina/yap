@@ -137,12 +137,29 @@ const ROWS = { 2: [2], 3: [3], 4: [2, 2], 5: [2, 3], 6: [3, 3], 7: [2, 2, 3], 8:
 function imageGallery(m) {
   const open = index => openGallery(m.images, index, { ownerId: m.id });
   const item = (img, index, single) => {
+    const src = sender.localImage(img.original) ?? img.medium;
     // draggable=false: on Android a long press whose menu is suppressed (below) would start a drag of the picture instead
-    const attrs = { src: img.medium, alt: 'Uploaded image', class: 'gallery-image', loading: 'lazy', width: 800, height: single ? 600 : 800, draggable: 'false', onerror: imageFailed };   // a poor connection: load again (MR-24)
-    if (img.width && img.height) { attrs.class += ' sized'; attrs.style = `--w: ${img.width}; --h: ${img.height}`; }   // the box before the file loads (MR-24); an old stored row has no size
+    const attrs = { src, alt: 'Uploaded image', class: 'gallery-image', loading: 'lazy', width: 800, height: single ? 600 : 800, draggable: 'false' };
+    const wrapAttrs = { class: 'gallery-item', onclick: () => open(index), oncontextmenu: e => e.preventDefault() };
+    // the box before the file loads (MR-24); an old stored row has no size. Put --w/--h on .gallery-item so the
+    // wrapper matches a portrait photo's width and centers the loading spinner on the photo rather than empty space.
+    if (img.width && img.height) {
+      wrapAttrs.class += ' sized';
+      wrapAttrs.style = `--w: ${img.width}; --h: ${img.height}`;
+      attrs.class += ' sized';
+    }
+    const elImg = el('img', attrs);
     // No browser menu on a long press or a right click (MR-53): users who meant to show the row's bar long-pressed the
     // picture and got the save menu instead; the viewer's Download control replaces it. iOS needs the CSS touch-callout too.
-    return el('div', { class: 'gallery-item', onclick: () => open(index), oncontextmenu: e => e.preventDefault() }, el('img', attrs));
+    const wrap = el('div', wrapAttrs, elImg);
+    if (elImg.complete && elImg.naturalWidth) wrap.classList.add('image-loaded');
+    elImg.addEventListener('load', () => wrap.classList.add('image-loaded'));
+    elImg.addEventListener('error', e => {
+      if (elImg.src.startsWith('blob:')) { elImg.src = img.medium; return; }
+      wrap.classList.add('image-loaded');
+      imageFailed(e);   // a poor connection: load again (MR-24)
+    });
+    return wrap;
   };
   if (m.images.length === 1) return el('div', { class: 'image-gallery gallery-single' }, item(m.images[0], 0, true));
   const rows = [];
@@ -446,7 +463,7 @@ function confirmDelete(rowNode, m) {
   const text = preview.querySelector('.preview-content');
   if (m.text) replace(text, inline(m.text)); else text.remove();
   const thumb = preview.querySelector('.preview-thumb'), label = preview.querySelector('.preview-attachment-label');
-  if (m.images[0]) { thumb.hidden = false; thumb.src = m.images[0].medium; label.remove(); }
+  if (m.images[0]) { thumb.hidden = false; thumb.src = sender.localImage(m.images[0].original) ?? m.images[0].medium; label.remove(); }
   else if (m.videos[0]) { thumb.hidden = false; thumb.src = m.videos[0].poster; thumb.alt = 'Video attachment'; label.remove(); }
   else if (m.gifs[0]) { thumb.remove(); label.hidden = false; }
   else if (m.voice) { thumb.remove(); label.hidden = false; label.textContent = 'Voice message'; }

@@ -535,6 +535,8 @@
 .gallery-item {
     position: relative;
     cursor: pointer;
+    overflow: hidden;
+    border-radius: 4px;
 }
 
 /* iOS: no save menu on a long press of the picture (MR-53); message.js blocks the contextmenu event for the other
@@ -551,6 +553,7 @@
     height: auto; /* Override HTML height attribute */
     aspect-ratio: 1;
     object-fit: cover;
+    background: var(--bg-sidebar);
     border-radius: 4px;
     transition: opacity 0.15s;
     display: block;
@@ -574,12 +577,53 @@
 /* The box before the picture loads (MR-24): the server sends the medium picture's size, and --w/--h give the box
    its final size at once, so nothing moves when the file arrives. The width is the smallest of the gallery, the
    picture itself and the width at the 350 px cap; the ratio sets the height, so the box equals the loaded picture.
+   Putting the width on .gallery-item keeps portrait wrappers tight so the loading spinner sits centered on the photo.
    Without a size (a row stored before the size existed, a file that is gone) the rule above applies and the box
    takes shape on load: the picture is 0 px tall until then, and a row at the top edge of the list grows under the
    scroll anchor and moves every row below it. */
+.gallery-single .gallery-item.sized {
+    width: min(100%, calc(var(--w) * 1px), calc(350px * var(--w) / var(--h)));
+}
+
 .gallery-single .gallery-image.sized {
     aspect-ratio: var(--w) / var(--h);
-    width: min(100%, calc(var(--w) * 1px), calc(350px * var(--w) / var(--h)));
+    width: 100%;
+}
+
+/* Delayed loading spinner for timeline photos on slow links: invisible for the first 400 ms so cached, local, and
+   fast images never flash a spinner. Only on boxes with known dimensions (multi-image squares and sized single
+   images) so legacy unsized 0 px rows never show a clipped spinner. */
+.gallery-row .gallery-item::after,
+.gallery-single .gallery-item.sized::after {
+    content: '';
+    position: absolute;
+    top: 50%;
+    left: 50%;
+    width: 28px;
+    height: 28px;
+    margin: -14px 0 0 -14px;
+    border: 3px solid var(--bg-muted);
+    border-top-color: var(--text-secondary);
+    border-radius: 50%;
+    pointer-events: none;
+    opacity: 0;
+    filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.35));
+    animation: spin 0.7s linear infinite, gallery-spinner-in 0.01s linear 0.4s forwards;
+}
+
+.gallery-item.image-loaded::after {
+    display: none;
+}
+
+@keyframes gallery-spinner-in {
+    to { opacity: 1; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .gallery-row .gallery-item::after,
+    .gallery-single .gallery-item.sized::after {
+        animation: gallery-spinner-in 0.01s linear 0.4s forwards;
+    }
 }
 
 .gallery-item:hover .gallery-image {
@@ -1415,7 +1459,7 @@
         max-height: 450px;
     }
 
-    .gallery-single .gallery-image.sized {
+    .gallery-single .gallery-item.sized {
         width: min(100%, calc(var(--w) * 1px), calc(450px * var(--w) / var(--h)));   /* the same box at the phone's 450 px cap */
     }
 

@@ -5,6 +5,7 @@
 import { clone, el } from '../render/dom.js';
 import * as overlays from './overlays.js';
 import { on } from '../store.js';
+import { localImage } from '../sender.js';
 
 const DOUBLE_TAP_MS = 300, DOUBLE_TAP_PX = 25, DRAG_CLOSE_PX = 120, DRAG_FADE_PX = 300, HINT_MS = 4000;
 
@@ -23,17 +24,70 @@ export function openGallery(images, startIndex = 0, { ownerId = null, onClose = 
   if (!images.length) return;
   const modal = clone('t-gallery');
   const strip = modal.querySelector('.gallery-strip');
+  let closed = false;
+  const stages = [];
+  const pendingLarge = new Map();   // index -> offscreen Image fetching large; aborted on close
+  const upgraded = new Set();       // indices whose large upgrade has already started or is not needed
+
+  // Shows the already-cached medium image right away and upgrades to large offscreen so slow links never stare at a
+  // black screen while _1600px.webp downloads. Offscreen decode avoids a blank frame during the src swap.
+  function upgrade(index) {
+    if (closed || upgraded.has(index)) return;
+    const image = images[index];
+    const stage = stages[index];
+    const img = stage?.querySelector('img');
+    if (!image || !img) return;
+    if (localImage(image.original) || !image.large || image.large === image.medium) { upgraded.add(index); return; }
+    upgraded.add(index);
+    const hi = new Image();
+    pendingLarge.set(index, hi);
+    const finish = () => { if (pendingLarge.get(index) === hi) pendingLarge.delete(index); };
+    hi.onload = () => {
+      finish();
+      const decoded = hi.decode ? hi.decode().catch(() => {}) : Promise.resolve();
+      decoded.then(() => {
+        if (closed) return;
+        img.src = image.large;
+        stage.classList.remove('loading');
+      });
+    };
+    hi.onerror = () => {
+      finish();
+      // Medium stays on screen when large is still being generated or unreachable; stop the spinner if medium also failed.
+      if (img.dataset.mediumFailed) stage.classList.remove('loading');
+    };
+    hi.src = image.large;
+  }
+
   strip.append(...images.map((image, i) => {
     const stage = el('div', { class: 'modal-stage' });
-    const img = el('img', { src: image.large, alt: 'Full size image', draggable: 'false', loading: i === startIndex ? 'eager' : 'lazy' });
-    img.addEventListener('error', () => { img.src = image.medium; }, { once: true });   // the large file may still be in the making
+    const local = localImage(image.original);
+    const initialSrc = local ?? image.medium ?? image.large;
+    const img = el('img', { src: initialSrc, alt: 'Full size image', draggable: 'false', loading: i === startIndex ? 'eager' : 'lazy' });
+    if (!(img.complete && img.naturalWidth)) stage.classList.add('loading');
+    img.addEventListener('load', () => stage.classList.remove('loading'));
+    img.addEventListener('error', () => {
+      if (img.src.startsWith('blob:')) {
+        img.src = image.medium ?? image.large;
+        upgraded.delete(i);
+        upgrade(i);
+        return;
+      }
+      if (image.large && image.large !== image.medium && img.getAttribute('src') === image.medium) {
+        img.dataset.mediumFailed = '1';
+        upgrade(i);
+        if (!pendingLarge.has(i)) stage.classList.remove('loading');
+        return;
+      }
+      stage.classList.remove('loading');
+    });
     stage.append(img);
+    stages.push(stage);
     return stage;
   }));
   if (images.length === 1) { modal.querySelector('.modal-nav.prev').remove(); modal.querySelector('.modal-nav.next').remove(); modal.querySelector('.modal-counter').remove(); }   // TL-24
   else modal.querySelector('.modal-counter-total').textContent = String(images.length);
 
-  const stages = [...strip.children];
   const counter = modal.querySelector('.modal-counter-index');
   const download = modal.querySelector('.modal-download');
   const prev = modal.querySelector('.modal-nav.prev'), next = modal.querySelector('.modal-nav.next');
@@ -141,6 +195,7 @@ export function openGallery(images, startIndex = 0, { ownerId = null, onClose = 
         download.href = images[index].original;   // the file as uploaded, under its own name (TL-24)
         if (prev) prev.hidden = index === 0;
         if (next) next.hidden = index === stages.length - 1;
+        upgrade(index);
       }
       else entry.target.classList.remove('fill', 'fill-w');   // a swipe lands on fit, like every native viewer
     }
@@ -149,12 +204,14 @@ export function openGallery(images, startIndex = 0, { ownerId = null, onClose = 
   const active = document.activeElement;   // the viewer never moves the focus (TL-28)
   document.body.append(modal);
   strip.scrollLeft = startIndex * strip.clientWidth;
+  upgrade(startIndex);
   stages.forEach(s => watcher.observe(s));
 
-  let closed = false;
   const closeLayer = overlays.open({ element: modal, outsideCloses: false, onClose: () => teardown() });
   function teardown() {
     if (closed) return; closed = true;
+    for (const hi of pendingLarge.values()) { hi.onload = hi.onerror = null; hi.src = ''; }
+    pendingLarge.clear();
     document.removeEventListener('keydown', keys);
     watcher.disconnect();
     modal.classList.add('closing');            // fades out over 0.15 s (TL-27)
