@@ -1,0 +1,16 @@
+Change: Switch the gallery viewer's Download button to download the generated large WebP instead of the original uploaded file, and add a Copy image button next to Download that copies the large WebP to the clipboard.
+Preconditions: Signed-in user in a room with a message containing one or more uploaded photos (including an image larger than 1600px wide so original, medium, and large differ in dimensions and file size); browser running in a secure context with clipboard access.
+User Flow:
+1. Click a photo in a chat message (and also test from a pinned message) to open the gallery viewer on desktop (> 600px) and phone (<= 600px).
+2. Inspect and click the Download control (left of Close).
+3. Click the Copy image control (left of Download), then paste into the chat composer or inspect the clipboard.
+4. In a multi-photo message, navigate to the second photo and check both Download and Copy image again.
+Expected Result:
+- Download saves the *_1600px.webp large file (not the original upload) and keeps the viewer open.
+- Copy image sits left of Download on both desktop and phone, copies the 1600px large image (not the original upload) to the clipboard as a pasteable PNG image, briefly swaps its icon to a check mark, shows the "Copied" hint under the top-right controls for 2 seconds, and keeps the viewer open.
+- Navigating to the next photo updates Download to the new photo's *_1600px.webp and clears any visible "Copied" check mark or hint from the previous slide.
+Edge Cases:
+- When *_1600px.webp is not ready yet (404), both Download and Copy image fall back to *_800px.webp without downloading a 404 or showing a broken state.
+- When clipboard image writes are unsupported (for example on an insecure HTTP origin), the Copy image button is omitted and Download remains left of Close with no layout gap.
+- When the clipboard write fails or is denied, the viewer shows "Could not copy" for 2 seconds and does not show a check mark.
+- Right after uploading a large photo locally, Download and Copy still target the server's *_1600px.webp (with *_800px.webp fallback) rather than the multi-megabyte original.

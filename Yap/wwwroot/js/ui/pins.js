@@ -41,9 +41,8 @@ export function openPins(anchor, onClose) {
     return node;
   }
 
-  // The viewer opens over the panel and closes back to it (TL-22). A pin made before 2026-11-04 whose message left the
-  // memory has no original file (the server gives it the large one at start), and the medium picture stands in: the
-  // viewer's Download needs a file (TL-24).
+  // The viewer opens over the panel and closes back to it (TL-22). Download and Copy use the large WebP, with medium
+  // as fallback when an older pin has no large URL (TL-24).
   function openShots(p, shots, index) {
     const images = shots.map(m => ({ medium: m.src, large: m.large ?? m.src, original: m.original ?? m.src }));
     const onClose = () => { viewer = null; refocus(p.messageId, index); };

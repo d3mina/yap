@@ -136,7 +136,8 @@
 .modal-close,
 .modal-nav,
 .modal-fill,
-.modal-download {
+.modal-download,
+.modal-copy {
     position: absolute;
     width: 48px;
     height: 48px;
@@ -155,7 +156,8 @@
 .modal-close:hover,
 .modal-nav:hover,
 .modal-fill:hover,
-.modal-download:hover {
+.modal-download:hover,
+.modal-copy:hover {
     background-color: rgba(255, 255, 255, 0.25);
 }
 
@@ -174,9 +176,24 @@
     background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='white' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4'/%3E%3Cpolyline points='7 10 12 15 17 10'/%3E%3Cline x1='12' y1='15' x2='12' y2='3'/%3E%3C/svg%3E");
 }
 
-/* The installed app on iOS fetches the file before the share sheet (gallery.js): the control pulses meanwhile, and the
-   hint under it asks for a second tap when the tap expired during a long fetch. */
-.modal-download.busy {
+/* Copy sits left of Download: 80 px Download + 48 px width + 12 px gap (TL-24). Feather "copy" (MIT). */
+.modal-copy {
+    top: 20px;
+    right: 140px;
+    background-repeat: no-repeat;
+    background-position: center;
+    background-size: 20px;
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='white' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect x='9' y='9' width='13' height='13' rx='2' ry='2'/%3E%3Cpath d='M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1'/%3E%3C/svg%3E");
+}
+
+/* Feather "check" (MIT), shown briefly after the picture lands in the clipboard. */
+.modal-copy.copied {
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='white' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpolyline points='20 6 9 17 4 12'/%3E%3C/svg%3E");
+}
+
+/* Download pulses while fetching for the iOS share sheet; Copy pulses while preparing the clipboard PNG. */
+.modal-download.busy,
+.modal-copy.busy {
     animation: modalBusy 0.6s ease-in-out infinite alternate;
 }
 
@@ -253,7 +270,8 @@
     .modal-close,
     .modal-nav,
     .modal-fill,
-    .modal-download {
+    .modal-download,
+    .modal-copy {
         width: 40px;
         height: 40px;
         font-size: 1.5rem;
@@ -268,6 +286,11 @@
     .modal-download {
         top: 8px;
         right: 56px;   /* 8 px edge + 40 px Close + 8 px gap */
+    }
+
+    .modal-copy {
+        top: 8px;
+        right: 104px;   /* 56 px Download + 40 px width + 8 px gap */
     }
 
     .modal-hint {
@@ -396,7 +419,11 @@
 }
 .top-pill .loading-spinner { width: 12px; height: 12px; }
 .catching-up.failed .loading-spinner { display: none; }
-@media (prefers-reduced-motion: reduce) { .top-pill .loading-spinner { animation: none; } }
+@media (prefers-reduced-motion: reduce) {
+    .top-pill .loading-spinner { animation: none; }
+    .modal-download.busy,
+    .modal-copy.busy { animation: none; opacity: 0.6; }
+}
 
 /* History start message */
 .history-start {
