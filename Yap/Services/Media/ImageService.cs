@@ -1,14 +1,19 @@
 using SixLabors.ImageSharp;
 using SixLabors.ImageSharp.Formats;
 using SixLabors.ImageSharp.Formats.Gif;
+using SixLabors.ImageSharp.Formats.Jpeg;
 using SixLabors.ImageSharp.Formats.Png;
 using SixLabors.ImageSharp.Formats.Webp;
+using SixLabors.ImageSharp.PixelFormats;
 using SixLabors.ImageSharp.Processing;
+using Yap.Services.Gifs;
 
 namespace Yap.Services.Media;
 
 /// <summary>
 /// - Generates WebP thumbnails on upload at two sizes: 800px (gallery) and 1600px (lightbox)
+/// - Experimental: for JPEG photo uploads (.jpg/.jpeg), also encodes progressive JPEG XL (.jxl) thumbnails via ffmpeg
+///   when libjxl is available, while PNG and other formats stay WebP
 /// - Uses SixLabors.ImageSharp for cross-platform image processing
 /// - Smart resampling: Lanczos3 for photos, Box for screenshots/graphics
 /// - A small file (<500KB) keeps its size and is only converted to WebP, within the limits of ThumbnailWidth
@@ -24,6 +29,13 @@ public class ImageService
     // large lightbox views (1600px), TIFF conversions, and avatars keep quality 90.
     private static readonly WebpEncoder MediumWebpEncoder = new() { Quality = 85 };
     private static readonly WebpEncoder WebpEncoder = new() { Quality = 90 };
+
+    // Experimental JPEG XL settings for photo (.jpg/.jpeg) thumbnails via ffmpeg libjxl:
+    // Butteraugli distance 1.25 (medium) balances crispness and smaller downloads; 1.0 (large) is near visually
+    // lossless. Effort 5 keeps encoding fast (~20-70ms for 800px) so upload completion stays responsive.
+    private const double JxlMediumDistance = 1.25;
+    private const double JxlLargeDistance = 1.0;
+    private const int JxlEffort = 5;
 
     // Skip processing for small files (already optimized)
     private const int SmallFileThreshold = 500 * 1024; // 500 KB
@@ -176,8 +188,13 @@ public class ImageService
         {
             var (directory, filename, originalExtension, skipResizing) = GetFileInfo(originalPath);
             var thumbPath = Path.Combine(directory, $"{filename}_{size}px.webp");
+            var wantJxl = UsesJxl(originalPath) && GifFfmpegHelper.HasLibJxl;
+            var jxlPath = Path.Combine(directory, $"{filename}_{size}px.jxl");
 
-            if (File.Exists(thumbPath)) return true;
+            if (File.Exists(thumbPath) && (!wantJxl || File.Exists(jxlPath))) return true;
+
+            byte[]? jxlRgb = null;
+            int jxlWidth = 0, jxlHeight = 0;
 
             await Gate.WaitAsync();
             try
@@ -198,7 +215,12 @@ public class ImageService
                 using var image = await Image.LoadAsync(options, originalPath);
                 image.Mutate(x => x.AutoOrient());
 
-                try { await SaveThumbnailAsync(image, thumbPath, size, originalExtension, skipResizing); }
+                // Only encode RGB24 JXL for true JPEG bytes (never a misnamed PNG/WebP with alpha saved as .jpg).
+                var captureRgb = wantJxl && !File.Exists(jxlPath) && info.Metadata.DecodedImageFormat is JpegFormat;
+                try
+                {
+                    (jxlRgb, jxlWidth, jxlHeight) = await SaveThumbnailAsync(image, thumbPath, size, originalExtension, skipResizing, captureRgb);
+                }
                 catch
                 {
                     // An encoder that throws leaves the file it began. That file is no picture, the row shows it as
@@ -206,9 +228,21 @@ public class ImageService
                     try { File.Delete(thumbPath); } catch { }
                     throw;
                 }
-                return File.Exists(thumbPath) && new FileInfo(thumbPath).Length > 0;
+                if (!File.Exists(thumbPath) || new FileInfo(thumbPath).Length == 0) return false;
             }
             finally { Gate.Release(); }
+
+            // Run ffmpeg outside Gate so ImageSharp decodes of other uploads do not wait behind JXL encoding.
+            // A failed JXL encode is non-fatal because the WebP fallback thumbnail is already on disk.
+            if (jxlRgb is not null)
+            {
+                var distance = size == SizeMedium ? JxlMediumDistance : JxlLargeDistance;
+                var ok = await _ffmpeg.EncodeJxlFromRgb24Async(jxlRgb, jxlWidth, jxlHeight, jxlPath, distance, JxlEffort);
+                if (!ok)
+                    _logger.LogWarning("JXL {Size}px thumbnail failed for {OriginalPath}; keeping WebP fallback", size, originalPath);
+            }
+
+            return true;
         }
         catch (Exception ex)
         {
@@ -240,7 +274,8 @@ public class ImageService
         return Math.Max(1, width);
     }
 
-    private static async Task SaveThumbnailAsync(Image image, string thumbPath, int size, string originalExtension, bool skipResizing)
+    private static async Task<(byte[]? Rgb24, int Width, int Height)> SaveThumbnailAsync(
+        Image image, string thumbPath, int size, string originalExtension, bool skipResizing, bool captureRgb)
     {
         var encoder = size == SizeMedium ? MediumWebpEncoder : WebpEncoder;
         var width = ThumbnailWidth(image.Width, image.Height, size, skipResizing);
@@ -248,7 +283,8 @@ public class ImageService
         // which causes WebpEncoder to throw. Clamp both axes independently to [1, MaxWebpSide].
         if (width == image.Width && image.Height <= MaxWebpSide)
         {
-            await image.SaveAsync(thumbPath, encoder);
+            if (!File.Exists(thumbPath)) await image.SaveAsync(thumbPath, encoder);
+            return captureRgb ? ExtractRgb24(image) : (null, 0, 0);
         }
         else
         {
@@ -270,9 +306,22 @@ public class ImageService
                 Sampler = sampler
             }));
 
-            await resized.SaveAsync(thumbPath, encoder);
+            if (!File.Exists(thumbPath)) await resized.SaveAsync(thumbPath, encoder);
+            return captureRgb ? ExtractRgb24(resized) : (null, 0, 0);
         }
     }
+
+    private static (byte[] Rgb24, int Width, int Height) ExtractRgb24(Image image)
+    {
+        using var rgb = image.CloneAs<Rgb24>();
+        var bytes = new byte[rgb.Width * rgb.Height * 3];
+        rgb.CopyPixelDataTo(bytes);
+        return (bytes, rgb.Width, rgb.Height);
+    }
+
+    /// <summary>Whether an upload path or URL uses experimental JPEG XL photo thumbnails (.jpg and .jpeg only; PNG stays WebP).</summary>
+    public static bool UsesJxl(string urlOrPath) =>
+        Path.GetExtension(urlOrPath).ToLowerInvariant() is ".jpg" or ".jpeg";
 
     /// <summary>
     /// Gets the URL for a specific size variant (always WebP).
@@ -286,6 +335,18 @@ public class ImageService
         return $"{originalUrl[..lastDot]}_{size}px.webp";
     }
 
+    /// <summary>
+    /// Gets the JPEG XL URL for a specific size variant.
+    /// Convention: /uploads/image.jpg -> /uploads/image_800px.jxl
+    /// </summary>
+    public static string GetSizedJxlUrl(string originalUrl, int size)
+    {
+        var lastDot = originalUrl.LastIndexOf('.');
+        if (lastDot < 0) return originalUrl;
+
+        return $"{originalUrl[..lastDot]}_{size}px.jxl";
+    }
+
     /// <summary>The large URL of a medium URL, or null when the URL is not a medium one. For a pin copied before
     /// 2026-11-04, which holds only the medium URL (SH-48): the two differ only in the size of the suffix.</summary>
     public static string? LargeOfMedium(string mediumUrl)
@@ -297,12 +358,21 @@ public class ImageService
     // Convenience methods for common sizes
     public static string GetMediumUrl(string originalUrl) => GetSizedUrl(originalUrl, SizeMedium);
     public static string GetLargeUrl(string originalUrl) => GetSizedUrl(originalUrl, SizeLarge);
+    public static string GetMediumJxlUrl(string originalUrl) => GetSizedJxlUrl(originalUrl, SizeMedium);
+    public static string GetLargeJxlUrl(string originalUrl) => GetSizedJxlUrl(originalUrl, SizeLarge);
 
     // Profile picture settings
     private const int ProfilePictureSize = 128;
     private readonly string _profiles;
+    private readonly GifFfmpegHelper _ffmpeg;
+    private readonly ILogger<ImageService> _logger;
 
-    public ImageService(UploadPaths uploads) => _profiles = uploads.Profiles;
+    public ImageService(UploadPaths uploads, GifFfmpegHelper ffmpeg, ILogger<ImageService> logger)
+    {
+        _profiles = uploads.Profiles;
+        _ffmpeg = ffmpeg;
+        _logger = logger;
+    }
 
     /// <summary>
     /// Generates a profile picture thumbnail (128px square WebP).
