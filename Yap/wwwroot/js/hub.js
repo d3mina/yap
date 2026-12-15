@@ -279,6 +279,9 @@ let lastRttMs = null;
 let samples = [];
 let ticks = 0;
 
+// Exposes the latest visible heartbeat round-trip time in ms for upload speed estimation (network.js).
+export const lastRtt = () => lastRttMs;
+
 // A wait the person felt, by name, for the admin's latency table (AD-26). Capped: the beat does not run without
 // a connection, and a tab offline for an hour must not queue an hour of samples.
 export function report(name, ms) {

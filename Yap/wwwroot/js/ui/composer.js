@@ -11,6 +11,7 @@ import * as hub from '../hub.js';
 import * as overlays from './overlays.js';
 import * as sender from '../sender.js';
 import { check as checkFiles, fitAcceptToDevice, isSupported, needsDecodeTest, canDecode } from '../upload.js';
+import { warmEstimate } from '../network.js';
 import { EmojiPicker } from './emoji-picker.js';
 import { setReplyTarget } from './message.js';
 import { GifPicker } from './gif-picker.js';
@@ -329,6 +330,8 @@ export function Composer(root) {
     if (refused.length) warn(openable.length ? `${openable.length} of ${picked.length} files added` : 'No file added', refused.join('\n'));   // IB-35
     if (!openable.length) return;
     files.push(...openable.map(file => ({ file, url: URL.createObjectURL(file) })));
+    // Pre-measure upload speed while files wait in the tray so Send has an immediate answer.
+    if (openable.some(f => f.size > 350_000)) warmEstimate();
     renderTray();
   }
 

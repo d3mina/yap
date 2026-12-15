@@ -2,6 +2,9 @@
 // stopped (IB-29 to IB-37), and one file with metadata for the GIF library (PK-38, ST-22). lib/tus.min.js defines `tus`.
 
 import { away } from './api.js';
+import { measureForUpload, recordUpload, isSlow } from './network.js';
+import { extractImageExif } from './media-meta.js';
+import { attachExifToBlob, compressImageForSlow, compressVideoForSlow, canCompressVideo } from './media-compress.js';
 
 const IMAGE_EXTENSIONS = ['.jpg', '.jpeg', '.jfif', '.png', '.gif', '.webp', '.bmp', '.tiff', '.tif', '.avif', '.heic', '.heif'];
 const VIDEO_EXTENSIONS = ['.mp4', '.m4v', '.webm', '.mov', '.avi', '.mkv', '.3gp', '.3g2'];
@@ -162,7 +165,8 @@ const scaleFor = (w, h, maxPixels, maxSide) => Math.min(1, Math.sqrt(maxPixels /
 
 // Draws the bitmap at the target size and encodes it. WebP first; a browser without a WebP encoder (Safari) answers
 // toBlob with a PNG, and then the fallback keeps the PNG when the source can hold transparency, else a JPEG.
-async function encodeScaled(bitmap, maxPixels, maxSide, baseName, mayHaveAlpha) {
+// Re-attaches EXIF metadata when provided so mandatory conversions (HEIC, > 50 MP) keep camera and GPS tags.
+async function encodeScaled(bitmap, maxPixels, maxSide, baseName, mayHaveAlpha, rawExif = null) {
   const w = bitmap.width, h = bitmap.height;
   const scale = scaleFor(w, h, maxPixels, maxSide);
   const targetW = Math.max(1, Math.floor(w * scale));
@@ -177,6 +181,10 @@ async function encodeScaled(bitmap, maxPixels, maxSide, baseName, mayHaveAlpha) 
   if (blob && blob.type !== 'image/webp' && !mayHaveAlpha) blob = await new Promise(r => canvas.toBlob(r, 'image/jpeg', 0.90));
   canvas.width = canvas.height = 0;   // iOS counts the canvases of a page against one memory limit: this one is free again
   if (!blob) return null;
+  if (rawExif && (blob.type === 'image/webp' || blob.type === 'image/jpeg')) {
+    const withMeta = await attachExifToBlob(blob, rawExif, targetW, targetH, true).catch(() => null);
+    if (withMeta) blob = withMeta;
+  }
   const outExt = { 'image/webp': '.webp', 'image/png': '.png' }[blob.type] ?? '.jpg';
   return new File([blob], baseName + outExt, { type: blob.type });
 }
@@ -203,7 +211,7 @@ const TOO_LARGE_HERE = 'This picture is too large to send from this device';
 // - an AVIF or HEIC (also one saved as .jpg) becomes a WebP, because the server does not decode these;
 // - a file that is not a picture, or that the browser cannot decode, is refused here, before any upload.
 // An animated GIF or WebP over 50 MP and an animated AVIF would come out as one still frame, so they are refused.
-async function prepareImage(file) {
+async function prepareImage(file, { slowTier = null, signal, onPhase = () => {} } = {}) {
   const head = await file.slice(0, 65536).arrayBuffer();
   const sniff = sniffImageHeader(head);
   if (!sniff) return { error: 'Could not process this file' };
@@ -217,22 +225,53 @@ async function prepareImage(file) {
 
   if (!needsFormatConvert) {
     let { width, height } = sniff;
-    if (width && height && width * height <= MAX_PIXELS) return { file };
+    if (width && height && width * height <= MAX_PIXELS) {
+      if (slowTier && sniff.format !== 'gif') {
+        onPhase('compressing');
+        const res = await compressImageForSlow(file, sniff, slowTier, { signal });
+        if (res.aborted) return { aborted: true };
+        return { file: res.file, compressed: res.compressed };
+      }
+      return { file };
+    }
     if (width && height && ['gif', 'webp'].includes(sniff.format)) return { error: `This animation is too large to send (${width} x ${height} pixels). The limit is 50 megapixels` };
     try {
+      const rawExif = await extractImageExif(file, sniff.format);
       const bmp = await decodeFor(file, sniff, DOWNSCALE_TARGET_PIXELS, MAX_WEBP_SIDE);
       // a JPEG whose size the header did not give (the SOF is past 64 KB): the decode tells it
-      if (!width || !height) { width = bmp.width; height = bmp.height; if (width * height <= MAX_PIXELS) { bmp.close?.(); return { file }; } }
-      const scaled = await encodeScaled(bmp, DOWNSCALE_TARGET_PIXELS, MAX_WEBP_SIDE, baseName, mayHaveAlpha);
-      return scaled ? { file: scaled } : { error: TOO_LARGE_HERE };
+      if (!width || !height) {
+        width = bmp.width; height = bmp.height;
+        if (width * height <= MAX_PIXELS) {
+          bmp.close?.();
+          if (slowTier && sniff.format !== 'gif') {
+            onPhase('compressing');
+            const res = await compressImageForSlow(file, { ...sniff, width, height }, slowTier, { signal });
+            if (res.aborted) return { aborted: true };
+            return { file: res.file, compressed: res.compressed };
+          }
+          return { file };
+        }
+      }
+      const maxPixels = slowTier ? (slowTier === 'very-slow' ? 1600 * 1600 : 2048 * 2048) : DOWNSCALE_TARGET_PIXELS;
+      const maxSide = slowTier ? (slowTier === 'very-slow' ? 1600 : 2048) : MAX_WEBP_SIDE;
+      if (slowTier) onPhase('compressing');
+      const scaled = await encodeScaled(bmp, maxPixels, maxSide, baseName, mayHaveAlpha, rawExif);
+      return scaled ? { file: scaled, compressed: !!slowTier } : { error: TOO_LARGE_HERE };
     } catch {
       return { error: width && height ? TOO_LARGE_HERE : 'Could not process this file' };
     }
   }
 
   try {
+    if (slowTier) {
+      onPhase('compressing');
+      const res = await compressImageForSlow(file, sniff, slowTier, { signal });
+      if (res.aborted) return { aborted: true };
+      if (res.compressed) return { file: res.file, compressed: true };
+    }
+    const rawExif = await extractImageExif(file, sniff.format);
     const bmp = await decodeFor(file, sniff, DOWNSCALE_TARGET_PIXELS, MAX_WEBP_SIDE);
-    const converted = await encodeScaled(bmp, DOWNSCALE_TARGET_PIXELS, MAX_WEBP_SIDE, baseName, mayHaveAlpha);
+    const converted = await encodeScaled(bmp, DOWNSCALE_TARGET_PIXELS, MAX_WEBP_SIDE, baseName, mayHaveAlpha, rawExif);
     return converted ? { file: converted } : { error: TOO_LARGE_HERE };
   } catch {
     return { error: 'This browser cannot open this picture format' };
@@ -241,14 +280,46 @@ async function prepareImage(file) {
 
 // The sender calls this before the first upload of a file and keeps the answer in the row, so that a resume after
 // a stall or a reload sends the same bytes the server already holds (a converted copy has another length than the
-// original). One picture at a time: a decode holds the full pixels, and three at once killed the tab on a phone.
+// original). One picture or video at a time: a decode holds full frames, and parallel work killed the tab on a phone.
 // A file that was prepared before passes the sniff and comes back as it is, so a second call costs 64 KB.
 let prepChain = Promise.resolve();
-export function prepareChatImage(file) {
-  if (!IMAGE_EXTENSIONS.includes(extOf(file.name))) return Promise.resolve({ file });
-  const run = prepChain.then(() => prepareImage(file));
+
+export async function prepareChatMedia(file, { allowSlowCompress = true, isVoice = false, signal, onPhase = () => {}, onProgress = () => {} } = {}) {
+  const ext = extOf(file.name);
+  const isImage = IMAGE_EXTENSIONS.includes(ext);
+  const isVideo = !isVoice && VIDEO_EXTENSIONS.includes(ext);
+  if (!isImage && !isVideo) return { file };
+
+  // Measure speed before joining the serial prep queue so the probe runs once and does not wait
+  // behind another file's compression. Skip probing for small files and fast-path GIFs.
+  let slowTier = null;
+  if (allowSlowCompress && !signal?.aborted) {
+    const worthChecking = (isImage && ext !== '.gif' && file.size > 200_000)
+      || (isVideo && file.size > 2 * 1024 * 1024 && canCompressVideo());
+    if (worthChecking) {
+      const est = await measureForUpload().catch(() => null);
+      if (est?.tier === 'slow' || est?.tier === 'very-slow') slowTier = est.tier;
+    }
+  }
+  if (signal?.aborted) return { aborted: true };
+
+  // Videos on fast connections need no client-side prep and skip the serial queue completely.
+  if (isVideo && !slowTier) return { file };
+
+  const run = prepChain.then(async () => {
+    if (signal?.aborted) return { aborted: true };
+    if (isImage) return prepareImage(file, { slowTier, signal, onPhase });
+    onPhase('compressing');
+    const res = await compressVideoForSlow(file, slowTier, { signal, onProgress });
+    if (res.aborted) return { aborted: true };
+    return { file: res.file, compressed: res.compressed };
+  });
   prepChain = run.catch(() => {});
   return run;
+}
+
+export function prepareChatImage(file) {
+  return prepareChatMedia(file, { allowSlowCompress: false });
 }
 
 // A profile picture before its upload: an empty, SVG or broken file is refused with the reason, and a large photo,
@@ -431,11 +502,24 @@ export function uploadFile(file, endpoint, { metadata = {}, url = null, rawError
   };
 
   const attempt = from => {
+    let patchStartedAt = 0;
+    // Use 1 MB chunks on slow links so a single PATCH never hits a reverse-proxy 100 s timeout and
+    // a connection drop loses at most 1 MB; fast links keep 5 MB chunks for low request overhead.
+    const chunkSize = isSlow() ? 1 * 1024 * 1024 : 5 * 1024 * 1024;
     const u = current = new tus.Upload(file, {
       endpoint: from ? null : endpoint, uploadUrl: from,
-      chunkSize: 5 * 1024 * 1024, retryDelays: [0, 1000, 3000, 5000],
+      chunkSize, retryDelays: [0, 1000, 3000, 5000],
       storeFingerprintForResuming: false,   // the sender keeps the URL with the outbox row; tus's own copy in localStorage was never read or removed
       metadata: { filename: file.name, filetype: file.type, ...metadata },
+      onBeforeRequest: req => {
+        if (req?.getMethod?.() === 'PATCH') patchStartedAt = performance.now();
+      },
+      onChunkComplete: chunkBytes => {
+        if (patchStartedAt && chunkBytes >= 65_536) {
+          recordUpload(chunkBytes, performance.now() - patchStartedAt);
+        }
+        patchStartedAt = 0;
+      },
       // tus retries a 409, a 423 and a 5xx by itself. A 408 (the proxy closed a slow chunk) and a 429 (rate limit)
       // pass as fast: a retry within seconds here, not a wait for the next wake-up of the sender (transientStatus).
       onShouldRetry: err => {

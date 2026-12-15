@@ -577,6 +577,7 @@
                     <!-- One square for each file while the files upload (IB-34); a voice message has the bar instead. ui/message.js fills both. -->
                     <div class="pending-thumbs"></div>
                     <div class="upload-progress-track"><div class="upload-progress-fill"></div></div>
+                    <span class="pending-note" hidden></span>
                     <span class="pending-status"></span>
                     <span class="pending-reason"></span>
                     <button class="pending-retry" type="button">Retry</button>
@@ -1402,6 +1403,22 @@
                                     <div class="notification-row cache-estimate-row" hidden><span class="notification-label">Origin storage estimate</span><span class="notification-value cache-estimate"></span></div>
                                 </div>
                                 <div class="cache-groups"></div>
+                            </div>
+                            <div class="upload-speed-debug" style="margin-top: 14px;">
+                                <p class="form-hint" style="margin: 0 0 8px;">Measured upload speed to this Yap server. Large photos and videos compress on this device only when upload speed is below 3 Mbps, while keeping photo metadata (camera, GPS, date). Fast connections send originals.</p>
+                                <div class="notification-status upload-speed-summary"></div>
+                                <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 8px;">
+                                    <button class="upload-button upload-speed-test" type="button">Measure upload speed</button>
+                                    <label style="display: inline-flex; align-items: center; gap: 6px; font-size: 0.8125rem; color: var(--text-secondary);">
+                                        <span>Mode</span>
+                                        <select class="link-expiry upload-speed-mode">
+                                            <option value="auto">Auto (measure speed)</option>
+                                            <option value="force-slow">Force slow (&lt; 3 Mbps)</option>
+                                            <option value="force-very-slow">Force very slow (&lt; 0.8 Mbps)</option>
+                                            <option value="off">Off (never compress)</option>
+                                        </select>
+                                    </label>
+                                </div>
                             </div>
                             <div class="emoji-timing">
                                 <p class="form-hint" style="margin: 12px 0 6px;">Emoji images of this page load, from the browser's own timing, counted from the start of the page: when each was asked for and answered. The list starts with the images asked for in the first three seconds, in the order asked, then the rest. "worker" means the service worker was in the path; "0 B" means a cache answered.</p>

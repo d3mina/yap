@@ -324,7 +324,7 @@ function renderPending(rowNode, m) {
   if (!m.pending) { box.remove(); return; }
   if (m.failed) {
     box.hidden = false;
-    box.querySelector('.pending-thumbs').remove(); box.querySelector('.upload-progress-track').remove(); box.querySelector('.pending-cancel').remove();
+    box.querySelector('.pending-thumbs').remove(); box.querySelector('.upload-progress-track').remove(); box.querySelector('.pending-note')?.remove(); box.querySelector('.pending-cancel').remove();
     box.querySelector('.pending-status').textContent = 'Failed';
     box.querySelector('.pending-reason').textContent = m.failed;
     box.querySelector('.pending-retry').addEventListener('click', () => sender.retry(m));
@@ -361,19 +361,34 @@ function renderPending(rowNode, m) {
 
 // The state of each file of a pending row, into the row as it stands (IB-34). A progress event draws here and
 // does not draw the row again: a new row would load every picture and every video frame again, many times a second.
-const STATE_WORDS = { waiting: 'waiting', uploading: 'uploading', done: 'uploaded' };
+const STATE_WORDS = { waiting: 'waiting', preparing: 'compressing', uploading: 'uploading', done: 'uploaded' };
 const percentOf = (part, file) => file.size ? Math.round(Math.min(part.sent / file.size, 1) * 100) : 0;
 function drawParts(rowNode, m) {
   const box = rowNode.querySelector('.message-pending');
   if (!box || !m.parts || m.failed) return;
   if (m.voice) { box.querySelector('.upload-progress-fill').style.width = `${percentOf(m.parts[0], m.files[0])}%`; return; }
+  let preparing = false;
   box.querySelectorAll('.pending-thumb').forEach((item, i) => {
     const part = m.parts[i], file = m.files[i];
     item.dataset.state = part.state;
-    item.querySelector('.upload-progress-fill').style.width = `${percentOf(part, file)}%`;
-    const label = part.error ?? `${file.name} — ${STATE_WORDS[part.state]}`;   // a refusal names its file itself (upload.js)
+    const fill = item.querySelector('.upload-progress-fill');
+    if (part.state === 'preparing') {
+      preparing = true;
+      const pct = Math.round(Math.min(Math.max(part.prepProgress ?? 0, 0), 1) * 100);
+      item.dataset.indeterminate = pct === 0 ? '' : 'false';
+      fill.style.width = pct === 0 ? '100%' : `${pct}%`;
+    } else {
+      delete item.dataset.indeterminate;
+      fill.style.width = `${percentOf(part, file)}%`;
+    }
+    const label = part.error ?? `${file.name} - ${STATE_WORDS[part.state] ?? part.state}`;   // a refusal names its file itself (upload.js)
     item.title = label; item.setAttribute('aria-label', label);
   });
+  const note = box.querySelector('.pending-note');
+  if (note) {
+    note.hidden = !preparing;
+    if (preparing) note.textContent = 'Compressing for slow connection...';
+  }
 }
 on('upload', row => { const node = document.getElementById(`msg-${row.id}`); if (node) drawParts(node, row); });
 
