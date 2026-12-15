@@ -1345,6 +1345,50 @@
 /* .page-admin in front: it must beat .page-admin .section-hint by specificity, not by source order. */
 .page-admin .media-prune .section-hint { margin: 0.5rem 0 0; }
 
+/* Media row detail panel (AD-19): per-variant files on disk and image ThumbHash preview */
+.media-detail-panel .detail-header-info {
+    min-width: 0;
+}
+.media-detail-panel .detail-header-info h4 {
+    word-break: break-word;
+}
+/* Prevent the inner variant table header from sticking over the outer Media table header during vertical scroll. */
+.media-detail-panel .table-wrapper {
+    max-height: none;
+}
+.media-detail-panel .detail-table th {
+    position: static;
+    z-index: auto;
+}
+.media-variant-link {
+    color: var(--accent-primary);
+    text-decoration: none;
+    font-weight: 500;
+    white-space: nowrap;
+}
+.media-variant-link:hover {
+    text-decoration: underline;
+}
+.media-thumbhash-row {
+    display: flex;
+    align-items: center;
+    gap: 0.625rem;
+    margin-top: 0.75rem;
+}
+.media-thumbhash-swatch {
+    width: 32px;
+    height: 32px;
+    border-radius: 4px;
+    background-size: cover;
+    background-position: center;
+    border: 1px solid var(--border-dark);
+    flex-shrink: 0;
+}
+.media-thumbhash-label {
+    color: var(--text-muted);
+    font-size: 0.8125rem;
+}
+
 /* Diagnostics */
 .diag-stats {
     display: flex;

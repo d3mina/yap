@@ -27,6 +27,7 @@ import { setTitle } from '../notify.js';
 import { GifLibrary, size } from '../ui/gif-library.js';
 import { tooltips } from '../ui/tooltip.js';
 import { confirm, notice } from '../ui/confirm.js';
+import { thumbHashUrl } from '../render/thumbhash.js';
 
 // The tabs in the order of the tab bar: the id, the label, and the function that builds the tab in its pane (it may
 // return an unmount). The id is also the hash of /admin#id and the data-tab of a sidebar button in t-admin.
@@ -994,6 +995,62 @@ const prunePanel = ({ reload }) => {
 };
 
 function media(host) {
+  let openTr = null, openDetail = null;
+  const closeDetail = () => {
+    openTr?.classList.remove('selected');
+    openDetail?.remove();
+    openTr = openDetail = null;
+  };
+  const toggleDetail = (tr, r) => {
+    const same = openTr === tr && openDetail?.isConnected;
+    closeDetail();
+    if (same) return;
+    tr.classList.add('selected');
+    // Insert the detail row directly beneath the clicked row so thumbnails and audio players do not redraw.
+    const detailTr = el('tr', { class: 'detail-row' }, el('td', { colspan: '8' }, mediaDetailPanel(r, closeDetail)));
+    tr.after(detailTr);
+    openTr = tr;
+    openDetail = detailTr;
+  };
+  function mediaDetailPanel(r, close) {
+    const summary = el('span', { class: 'user-username' }, '');
+    const loading = el('div', { class: 'detail-loading' }, 'Loading...');
+    const panel = el('div', { class: 'user-detail-panel media-detail-panel' },
+      el('div', { class: 'detail-header' },
+        el('div', { class: 'detail-header-info' },
+          el('h4', null, r.originalFileName || 'Uploaded file'),
+          summary),
+        el('button', { class: 'detail-close', type: 'button', title: 'Close', onclick: e => { e.stopPropagation(); close(); } }, '×')),
+      loading);
+    api.get(`/api/admin/media/${r.id}`).then(d => {
+      if (!panel.isConnected) return;
+      const variants = d.variants ?? [];
+      summary.textContent = variants.length
+        ? `${variants.length} ${variants.length === 1 ? 'file' : 'files'}, ${size(d.totalBytes ?? 0)} total`
+        : 'No files on disk';
+      const body = [];
+      if (variants.length) {
+        body.push(table(['Variant', 'Format', 'Dimensions', 'Size', ''], variants.map(v => el('tr', null,
+          td(v.label),
+          td(pill(v.format, 'action-default')),
+          td(v.width && v.height ? `${v.width} × ${v.height}` : '-'),
+          td(size(v.bytes ?? 0)),
+          td(el('a', { href: v.url, target: '_blank', rel: 'noopener', class: 'media-variant-link' }, 'Open')))), 'detail-table'));
+      } else {
+        body.push(el('span', { class: 'no-data' }, 'No files found on disk.'));
+      }
+      if (d.thumbHash) {
+        const previewUrl = thumbHashUrl(d.thumbHash);
+        body.push(el('div', { class: 'media-thumbhash-row' },
+          previewUrl ? el('span', { class: 'media-thumbhash-swatch', style: { backgroundImage: `url("${previewUrl}")` } }) : null,
+          el('span', { class: 'media-thumbhash-label' }, `ThumbHash (${d.thumbHashBytes ?? 0} B)`)));
+      }
+      loading.replaceWith(...body);
+    }).catch(e => {
+      if (panel.isConnected) loading.textContent = e.message;
+    });
+    return panel;
+  }
   return paged(host, {
     title: 'Media',
     route: '/api/admin/media',
@@ -1010,6 +1067,7 @@ function media(host) {
     ],
     toolbar: prunePanel,
     onRemove: (r, s) => {
+      closeDetail();
       s.totalFiles--;
       s.totalBytes -= r.fileSize ?? 0;
       if (r.fileType === 'image') s.images--;
@@ -1022,20 +1080,23 @@ function media(host) {
     ],
     columns: ['Preview', 'Date', 'User', 'File', 'Type', 'Size', 'Processing', ''],
     // A voice message has no picture: a small player stands in the preview cell (AD-19).
-    rowOf: (r, _, remove) => el('tr', null,
-      td(r.thumb
-        ? el('a', { href: r.link ?? r.thumb, target: '_blank', rel: 'noopener' },
-          el('img', { src: r.thumb, alt: '', class: 'admin-thumb', loading: 'lazy' }))
-        : r.fileType === 'voice' && r.link
-          ? el('audio', { controls: true, preload: 'none', src: r.link, class: 'admin-audio' })
-          : null),
-      td(stamp(r.date), 'date-cell'),
-      td(r.username),
-      td(r.originalFileName, 'info-cell'),
-      td(pill(r.fileType, r.fileType === 'video' ? 'action-video' : 'action-default')),
-      td(size(r.fileSize ?? 0)),
-      td(r.compressDurationMs ? `${(r.compressDurationMs / 1000).toFixed(1)}s` : '-'),
-      td(deleteButton(r, remove), 'gif-actions-cell')),
+    rowOf: (r, _, remove) => {
+      const tr = el('tr', { class: 'clickable-row', onclick: e => { if (!e.target.closest('a, button, audio')) toggleDetail(tr, r); } },
+        td(r.thumb
+          ? el('a', { href: r.link ?? r.thumb, target: '_blank', rel: 'noopener' },
+            el('img', { src: r.thumb, alt: '', class: 'admin-thumb', loading: 'lazy' }))
+          : r.fileType === 'voice' && r.link
+            ? el('audio', { controls: true, preload: 'none', src: r.link, class: 'admin-audio' })
+            : null),
+        td(stamp(r.date), 'date-cell'),
+        td(r.username),
+        td(r.originalFileName, 'info-cell'),
+        td(pill(r.fileType, r.fileType === 'video' ? 'action-video' : 'action-default')),
+        td(size(r.fileSize ?? 0)),
+        td(r.compressDurationMs ? `${(r.compressDurationMs / 1000).toFixed(1)}s` : '-'),
+        td(deleteButton(r, remove), 'gif-actions-cell'));
+      return tr;
+    },
   });
 }
 

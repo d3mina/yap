@@ -1,5 +1,7 @@
 using System.Security.Claims;
 using Microsoft.AspNetCore.SignalR;
+using SixLabors.ImageSharp;
+using SixLabors.ImageSharp.Metadata.Profiles.Exif;
 using Yap.Helpers;
 using Yap.Configuration;
 using Yap.Models.Accounts;
@@ -241,6 +243,13 @@ public static class AdminEndpoints
             });
         });
 
+        // Per-file breakdown for one media row (AD-19): reads disk lazily only when the admin expands that row.
+        admin.MapGet("/media/{id:int}", async (int id, MediaUploadLogService media, UploadPaths uploads, MediaSizes sizes, GifService gifs) =>
+        {
+            var row = await media.GetAsync(id);
+            return row is null ? Results.Problem("Upload unknown", statusCode: 404) : Results.Ok(MediaDetails(row, uploads, sizes, gifs));
+        });
+
         // One upload (AD-19). Without `force`, an upload a message still shows answers 409 with the count in the
         // text, so the page asks the admin before the message loses its picture. A GIF row goes the GIFs tab's way:
         // out of every library, its file kept while a message shows it (AD-23).
@@ -399,6 +408,117 @@ public static class AdminEndpoints
         return new { r.Id, r.Date, r.Username, r.OriginalFileName, r.FileType, r.FileSize, r.CompressDurationMs, thumb, link };
     }
 
+    // Lists every existing file on disk for one media row, with format, dimensions, size, and image ThumbHash.
+    private static object MediaDetails(Yap.Models.Media.MediaUploadLog r, UploadPaths uploads, MediaSizes sizes, GifService gifs)
+    {
+        var variants = new List<MediaVariantDto>();
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var stem = Path.GetFileNameWithoutExtension(r.StoredFileName);
+
+        void AddLocal(string label, string? url, string? path, bool probeImage, int? fallbackW = null, int? fallbackH = null)
+        {
+            if (string.IsNullOrEmpty(url) || string.IsNullOrEmpty(path) || !seen.Add(path) || !File.Exists(path)) return;
+            var info = new FileInfo(path);
+            var format = Path.GetExtension(path).TrimStart('.').ToUpperInvariant();
+            if (format.Length == 0) format = "?";
+            var dims = probeImage ? IdentifyDimensions(path) : null;
+            variants.Add(new MediaVariantDto(label, format, dims?.Width ?? fallbackW, dims?.Height ?? fallbackH, info.Length, url));
+        }
+
+        string? thumbHash = null;
+        int? thumbHashBytes = null;
+
+        switch (r.FileType)
+        {
+            case "image":
+            {
+                var originalUrl = $"/uploads/{r.StoredFileName}";
+                var largeUrl = ImageService.GetLargeUrl(originalUrl);
+                var mediumUrl = ImageService.GetMediumUrl(originalUrl);
+                var previewUrl = ImageService.GetPreviewUrl(originalUrl);
+
+                AddLocal("Original", originalUrl, uploads.PathOf(originalUrl), probeImage: true);
+                AddLocal("Large", largeUrl, uploads.PathOf(largeUrl), probeImage: true);
+                AddLocal("Medium", mediumUrl, uploads.PathOf(mediumUrl), probeImage: true);
+                AddLocal("Preview", previewUrl, uploads.PathOf(previewUrl), probeImage: true);
+
+                if (sizes.Of(mediumUrl) is not null)
+                {
+                    thumbHash = sizes.ThumbHashOf(mediumUrl, sizes.HasFile(previewUrl) ? previewUrl : null);
+                    if (thumbHash is not null) thumbHashBytes = Convert.FromBase64String(thumbHash).Length;
+                }
+                break;
+            }
+            case "video":
+            {
+                var originalUrl = $"/uploads/{r.StoredFileName}";
+                var compressedUrl = VideoService.GetCompressedUrl(originalUrl);
+                var posterUrl = VideoService.GetPosterUrl(originalUrl);
+                var sameAsCompressed = string.Equals(originalUrl, compressedUrl, StringComparison.OrdinalIgnoreCase);
+
+                if (r.CompressDurationMs.HasValue)
+                {
+                    if (!sameAsCompressed) AddLocal("Original", originalUrl, uploads.PathOf(originalUrl), probeImage: false);
+                    AddLocal("Compressed", compressedUrl, uploads.PathOf(compressedUrl), probeImage: false);
+                }
+                else
+                {
+                    AddLocal("Original", originalUrl, uploads.PathOf(originalUrl), probeImage: false);
+                    if (!sameAsCompressed) AddLocal("Compressed", compressedUrl, uploads.PathOf(compressedUrl), probeImage: false);
+                }
+                AddLocal("Poster", posterUrl, uploads.PathOf(posterUrl), probeImage: true);
+                break;
+            }
+            case "voice":
+            {
+                var audioUrl = $"/uploads/{r.StoredFileName}";
+                AddLocal("Audio", audioUrl, uploads.PathOf(audioUrl), probeImage: false);
+                break;
+            }
+            case "gif":
+            {
+                if (Guid.TryParse(stem, out var gifId) && gifs.GetEntry(gifId) is { } e)
+                {
+                    var w = e.Width > 0 ? e.Width : (int?)null;
+                    var h = e.Height > 0 ? e.Height : (int?)null;
+                    AddLocal("Original", e.GifUrl, gifs.ResolveUrlPath(e.GifUrl), probeImage: true, w, h);
+                    AddLocal("MP4", e.Mp4Url, gifs.ResolveUrlPath(e.Mp4Url), probeImage: false, w, h);
+                    AddLocal("WebM", e.WebmUrl, gifs.ResolveUrlPath(e.WebmUrl), probeImage: false, w, h);
+                    AddLocal("Preview", e.PreviewUrl, gifs.ResolveUrlPath(e.PreviewUrl), probeImage: true);
+                }
+                break;
+            }
+        }
+
+        return new
+        {
+            r.Id,
+            r.FileType,
+            r.OriginalFileName,
+            totalBytes = variants.Sum(v => v.Bytes),
+            thumbHash,
+            thumbHashBytes,
+            variants,
+        };
+    }
+
+    // Reads image header dimensions without decoding pixels, applying EXIF orientation swaps (values 5 to 8).
+    private static (int Width, int Height)? IdentifyDimensions(string path)
+    {
+        try
+        {
+            var info = Image.Identify(path);
+            if (info.Width <= 0 || info.Height <= 0) return null;
+            var swap = info.Metadata.ExifProfile?.TryGetValue(ExifTag.Orientation, out var tag) == true
+                && tag.Value is >= 5 and <= 8;
+            return swap ? (info.Height, info.Width) : (info.Width, info.Height);
+        }
+        catch (Exception)
+        {
+            return null;
+        }
+    }
+
     // The failure codes the sign-in service writes, as the Visitors tab shows them (AD-20).
     private static string? VisitorReason(string? info)
     {
@@ -431,6 +551,7 @@ public sealed record SettingsRequest(bool? RegistrationClosed, bool? RequireAppr
 public sealed record PendingDto(string Username, DateTime RequestedAt);
 public sealed record CreateLinkRequest(Guid? UserId, string? Note, DateTime? ExpiresAt);
 public sealed record ServerGifRequest(bool On, string? Folder);
+public sealed record MediaVariantDto(string Label, string Format, int? Width, int? Height, long Bytes, string Url);
 
 /// <summary>A link on the admin page. The code shows only while the admin may see it (AD-17).</summary>
 public sealed record AdminLinkDto(Guid Id, string? Code, string? Url, string? Username, string? Note, DateTime CreatedAt, bool ByAdmin,
