@@ -45,7 +45,7 @@ export function openPins(anchor, onClose) {
   // memory has no original file (the server gives it the large one at start), and the medium picture stands in: the
   // viewer's Download needs a file (TL-24).
   function openShots(p, shots, index) {
-    const images = shots.map(m => ({ medium: m.src, large: m.large ?? m.src, original: m.original ?? m.src }));
+    const images = shots.map(m => ({ medium: m.src, large: m.large ?? m.src, original: m.original ?? m.src, mediumJxl: m.srcJxl ?? null, largeJxl: m.largeJxl ?? null }));
     const onClose = () => { viewer = null; refocus(p.messageId, index); };
     const close = openGallery(images, index, { ownerId: p.messageId, onClose });
     if (close) viewer = { messageId: p.messageId, close };

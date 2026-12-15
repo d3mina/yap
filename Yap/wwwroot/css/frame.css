@@ -1374,7 +1374,12 @@
     background: var(--bg-hover); /* the cell has its shape before its lazy picture arrives */
 }
 
-.pin-cell > .pin-picture,
+.pin-frame picture,
+.pin-cell picture {
+    display: contents;
+}
+
+.pin-cell .pin-picture,
 .pin-cell > .pin-gif {
     width: 100%;
     height: 100%;

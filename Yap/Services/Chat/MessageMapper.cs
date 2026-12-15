@@ -35,7 +35,17 @@ public sealed class MessageMapper(ChatService chat, GifService gifs, UserService
     {
         var medium = ImageService.GetMediumUrl(url);
         var size = sizes.Of(medium);
-        return new ImageDto(url, medium, ImageService.GetLargeUrl(url), size?.Width, size?.Height);
+        string? mediumJxl = null, largeJxl = null;
+        if (ImageService.UsesJxl(url))
+        {
+            var candidate = ImageService.GetMediumJxlUrl(url);
+            if (sizes.HasFile(candidate))
+            {
+                mediumJxl = candidate;
+                largeJxl = ImageService.GetLargeJxlUrl(url);
+            }
+        }
+        return new ImageDto(url, medium, ImageService.GetLargeUrl(url), size?.Width, size?.Height, mediumJxl, largeJxl);
     }
 
     private VideoDto Video(string url)

@@ -539,6 +539,11 @@
     border-radius: 4px;
 }
 
+/* Keep <picture> transparent to layout so <img class="gallery-image"> sizes identically with or without JXL <source>. */
+.gallery-item picture {
+    display: contents;
+}
+
 /* iOS: no save menu on a long press of the picture (MR-53); message.js blocks the contextmenu event for the other
    browsers. The long press was meant for the row's bar, and the viewer's Download control replaces the menu. */
 .gallery-image {
