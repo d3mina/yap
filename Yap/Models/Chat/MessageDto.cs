@@ -32,11 +32,11 @@ public sealed record ReplyToDto(Guid Id, string? Username, string? Text, bool Ha
 /// (one base-36 digit per bar, see <see cref="VoiceAttachment"/>).</summary>
 public sealed record VoiceDto(string Src, int DurationMs, string Peaks);
 
-/// <summary>One uploaded image in three files: Original is the file as uploaded, in its own format and size, which the
-/// viewer's Download control saves (TL-24); the row shows Medium and the viewer shows Large (MR-24, TL-22).
-/// Width and Height are the medium picture's pixels, so the row has its box before the file loads and nothing moves
-/// when it arrives; null when the file is gone, and the row then uses its fallback box.</summary>
-public sealed record ImageDto(string Original, string Medium, string Large, int? Width, int? Height);
+/// <summary>One uploaded image in up to four files. Original is the uploaded file for Download (TL-24). Preview is a
+/// small 360px WebP for fast first paint on slow links. Medium (800px) and Large (1600px) serve the timeline and
+/// lightbox. ThumbHash is a ~30-byte inline placeholder that paints at 0 ms. Width and Height are the medium image
+/// pixels so the row reserves its final box before the file arrives.</summary>
+public sealed record ImageDto(string Original, string Medium, string Large, int? Width, int? Height, string? Preview = null, string? ThumbHash = null);
 
 /// <summary>Width and Height are the poster's pixels, the shape the row shows before and after play; null without a
 /// poster (no ffmpeg), and the row then takes the shape of whatever loads.</summary>

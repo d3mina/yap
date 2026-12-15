@@ -20,6 +20,7 @@ import { voicePlayer } from './voice.js';
 import { video, gifLoop } from './video.js';
 import { recordEditedEmojis } from '../recent-emoji.js';
 import { linkOf, decorate } from '../message-links.js';
+import { thumbHashUrl, markLoaded, isLoaded, queueMediumUpgrade } from '../render/thumbhash.js';
 
 const MAX_TEXT = 4000;   // MR-11
 
@@ -136,37 +137,61 @@ const ROWS = { 2: [2], 3: [3], 4: [2, 2], 5: [2, 3], 6: [3, 3], 7: [2, 2, 3], 8:
 
 function imageGallery(m) {
   const open = index => openGallery(m.images, index, { ownerId: m.id });
-  const item = (img, index, single) => {
-    const src = sender.localImage(img.original) ?? img.medium;
+  const item = (img, index, single, rowSize) => {
+    const local = sender.localImage(img.original);
+    // Use the tiny 360px preview first on non-local images unless 800px medium is already decoded in this tab.
+    // Single photos and 2-up rows upgrade to 800px via the priority background queue; 3-up cells are <= 130 CSS px
+    // wide so 360px is already > 2.5x Retina and saves ~95% bandwidth on multi-photo bursts.
+    const usePreview = !local && Boolean(img.preview) && !isLoaded(img.medium);
+    const src = local ?? (usePreview ? img.preview : img.medium);
+    const shouldUpgrade = usePreview && (single || rowSize <= 2);
     // draggable=false: on Android a long press whose menu is suppressed (below) would start a drag of the picture instead
     const attrs = { src, alt: 'Uploaded image', class: 'gallery-image', loading: 'lazy', width: 800, height: single ? 600 : 800, draggable: 'false' };
     const wrapAttrs = { class: 'gallery-item', onclick: () => open(index), oncontextmenu: e => e.preventDefault() };
+    const styles = [];
     // the box before the file loads (MR-24); an old stored row has no size. Put --w/--h on .gallery-item so the
     // wrapper matches a portrait photo's width and centers the loading spinner on the photo rather than empty space.
     if (img.width && img.height) {
       wrapAttrs.class += ' sized';
-      wrapAttrs.style = `--w: ${img.width}; --h: ${img.height}`;
+      styles.push(`--w: ${img.width}`, `--h: ${img.height}`);
       attrs.class += ' sized';
     }
+    if (!local && img.thumbHash) {
+      const placeholder = thumbHashUrl(img.thumbHash);
+      if (placeholder) {
+        wrapAttrs.class += ' has-thumbhash';
+        styles.push(`--thumbhash: url("${placeholder}")`);
+      }
+    }
+    if (styles.length) wrapAttrs.style = styles.join('; ');
     const elImg = el('img', attrs);
     // No browser menu on a long press or a right click (MR-53): users who meant to show the row's bar long-pressed the
     // picture and got the save menu instead; the viewer's Download control replaces it. iOS needs the CSS touch-callout too.
     const wrap = el('div', wrapAttrs, elImg);
-    if (elImg.complete && elImg.naturalWidth) wrap.classList.add('image-loaded');
-    elImg.addEventListener('load', () => wrap.classList.add('image-loaded'));
-    elImg.addEventListener('error', e => {
-      if (elImg.src.startsWith('blob:')) { elImg.src = img.medium; return; }
+    const onImageReady = () => {
       wrap.classList.add('image-loaded');
+      wrap.classList.remove('image-settled');
+      const current = elImg.getAttribute('src');
+      if (current === img.medium) markLoaded(img.medium);
+      else if (shouldUpgrade && current === img.preview) queueMediumUpgrade(elImg, img.medium);
+    };
+    if (elImg.complete && elImg.naturalWidth) onImageReady();
+    elImg.addEventListener('load', onImageReady);
+    elImg.addEventListener('error', e => {
+      if (elImg.src.startsWith('blob:')) { elImg.src = img.preview ?? img.medium; return; }
+      if (img.preview && elImg.getAttribute('src') === img.preview) { elImg.src = img.medium; return; }
+      // Stop the spinner on failure while keeping the ThumbHash placeholder visible until reconnect retries succeed.
+      wrap.classList.add('image-settled');
       imageFailed(e);   // a poor connection: load again (MR-24)
     });
     return wrap;
   };
-  if (m.images.length === 1) return el('div', { class: 'image-gallery gallery-single' }, item(m.images[0], 0, true));
+  if (m.images.length === 1) return el('div', { class: 'image-gallery gallery-single' }, item(m.images[0], 0, true, 1));
   const rows = [];
   let index = 0;
   for (const size of ROWS[Math.min(m.images.length, 10)] ?? [3]) {
     const cells = [];
-    for (let i = 0; i < size && index < m.images.length; i++, index++) cells.push(item(m.images[index], index, false));
+    for (let i = 0; i < size && index < m.images.length; i++, index++) cells.push(item(m.images[index], index, false, size));
     rows.push(el('div', { class: 'gallery-row' }, cells));
   }
   return el('div', { class: 'image-gallery' }, rows);

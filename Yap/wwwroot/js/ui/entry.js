@@ -12,6 +12,7 @@ import { avatar } from '../render/avatar.js';
 import { voicePlayer } from './voice.js';
 import { video, gifLoop } from './video.js';
 import { localImage } from '../sender.js';
+import { thumbHashUrl, isLoaded } from '../render/thumbhash.js';
 
 // The filled entry. onOpen runs on a tap, or on Enter or Space on the entry itself, except on what has its own
 // action: a link opens, a button does its own action, and the voice player and a video play in place. With
@@ -91,8 +92,22 @@ function picture(m) {
   if (m.kind === 'link') return el('img', { class: 'pin-picture', src: m.poster, alt: '', loading: 'lazy' });
   if (m.kind === 'gif' && !m.isImage) return gifLoop(m.src, 'pin-gif');
   const local = m.kind === 'image' ? localImage(m.original) : null;
-  const img = el('img', { class: 'pin-picture', src: local ?? m.src, alt: '', loading: 'lazy' });
-  if (local) img.addEventListener('error', () => { if (img.src.startsWith('blob:')) img.src = m.src; }, { once: true });
+  // Pin/search thumbnails render small (<= 240 px tall, or small grid cells), so prefer the tiny 360px preview unless
+  // medium is already cached locally.
+  const src = local ?? (m.kind === 'image' && m.preview && !isLoaded(m.src) ? m.preview : m.src);
+  const img = el('img', { class: 'pin-picture', src, alt: '', loading: 'lazy' });
+  if (!local && m.kind === 'image' && m.thumbHash) {
+    const placeholder = thumbHashUrl(m.thumbHash);
+    if (placeholder) {
+      img.style.backgroundImage = `url("${placeholder}")`;
+      img.style.backgroundSize = 'cover';
+      img.addEventListener('load', () => { img.style.backgroundImage = ''; }, { once: true });
+    }
+  }
+  img.addEventListener('error', () => {
+    if (img.src.startsWith('blob:')) img.src = m.preview ?? m.src;
+    else if (m.preview && img.getAttribute('src') === m.preview) img.src = m.src;
+  });
   return img;
 }
 

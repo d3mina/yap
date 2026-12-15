@@ -966,8 +966,12 @@ public class ChatService
         {
             var src = Media.ImageService.GetMediumUrl(image);
             var size = _mediaSizes.Of(src);   // the box before the file loads, as in the row
+            var previewCandidate = Media.ImageService.GetPreviewUrl(image);
+            var preview = _mediaSizes.HasFile(previewCandidate) ? previewCandidate : null;
+            var thumbHash = size is not null ? _mediaSizes.ThumbHashOf(src, preview) : null;
             list.Add(new("image", Src: src, Width: size?.Width, Height: size?.Height,
-                Large: Media.ImageService.GetLargeUrl(image), Original: image));   // the viewer's stage and Download (TL-24)
+                Large: Media.ImageService.GetLargeUrl(image), Original: image,
+                Preview: preview, ThumbHash: thumbHash));   // the viewer's stage and Download (TL-24)
         }
         foreach (var video in m.VideoUrls)
         {

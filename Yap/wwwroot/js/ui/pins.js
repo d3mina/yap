@@ -44,7 +44,7 @@ export function openPins(anchor, onClose) {
   // The viewer opens over the panel and closes back to it (TL-22). Download and Copy use the large WebP, with medium
   // as fallback when an older pin has no large URL (TL-24).
   function openShots(p, shots, index) {
-    const images = shots.map(m => ({ medium: m.src, large: m.large ?? m.src, original: m.original ?? m.src }));
+    const images = shots.map(m => ({ medium: m.src, large: m.large ?? m.src, original: m.original ?? m.src, preview: m.preview ?? null, thumbHash: m.thumbHash ?? null, width: m.width ?? null, height: m.height ?? null }));
     const onClose = () => { viewer = null; refocus(p.messageId, index); };
     const close = openGallery(images, index, { ownerId: p.messageId, onClose });
     if (close) viewer = { messageId: p.messageId, close };

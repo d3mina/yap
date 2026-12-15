@@ -590,6 +590,36 @@
     width: 100%;
 }
 
+/* Inline ThumbHash placeholder painted at 0 ms before image bytes arrive. Drawn on ::before and faded out on load
+   so transparent PNGs never show a blurred ghost behind transparent areas. */
+.gallery-item.has-thumbhash::before {
+    content: '';
+    position: absolute;
+    inset: 0;
+    background-image: var(--thumbhash);
+    background-size: cover;
+    background-position: center;
+    filter: blur(6px);
+    transform: scale(1.08);
+    pointer-events: none;
+    transition: opacity 0.2s ease-out;
+}
+
+.gallery-item.has-thumbhash.image-loaded::before {
+    opacity: 0;
+}
+
+/* Keep the img invisible while downloading its first preview when a ThumbHash is present, so the clean blurred
+   placeholder stays steady instead of flashing partial top-to-bottom scanlines. */
+.gallery-item.has-thumbhash .gallery-image {
+    position: relative;
+    z-index: 1;
+}
+
+.gallery-item.has-thumbhash:not(.image-loaded) .gallery-image {
+    opacity: 0;
+}
+
 /* Delayed loading spinner for timeline photos on slow links: invisible for the first 400 ms so cached, local, and
    fast images never flash a spinner. Only on boxes with known dimensions (multi-image squares and sized single
    images) so legacy unsized 0 px rows never show a clipped spinner. */
@@ -597,6 +627,7 @@
 .gallery-single .gallery-item.sized::after {
     content: '';
     position: absolute;
+    z-index: 2;
     top: 50%;
     left: 50%;
     width: 28px;
@@ -611,7 +642,8 @@
     animation: spin 0.7s linear infinite, gallery-spinner-in 0.01s linear 0.4s forwards;
 }
 
-.gallery-item.image-loaded::after {
+.gallery-item.image-loaded::after,
+.gallery-item.image-settled::after {
     display: none;
 }
 

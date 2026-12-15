@@ -1,0 +1,20 @@
+Change: Add instant inline ThumbHash placeholders, 360px Q68 WebP previews with a background 800px upgrade queue, 800px portrait medium sizing, full resize for files under 500 KB, and smoother lightbox upgrades with a corner HD spinner and 404 retry.
+Preconditions: Two signed-in users exist in one room. You can upload large portrait and landscape photos and delay requests to /uploads/*.
+User Flow:
+1. Upload a portrait photo (3000x4000), a transparent PNG, a compressed JPEG under 500 KB wider than 800px, and a 3-photo gallery as User A.
+2. Open the same room as User B on a throttled connection on desktop and phone viewports.
+3. Watch each photo box before /uploads/* finishes, after *_360px.webp finishes, and after *_800px.webp finishes.
+4. Click a photo in the timeline while *_1600px.webp is delayed, and test one case where *_1600px.webp returns 404 once and 200 on retry.
+Expected Result:
+- Before any /uploads/* bytes arrive, each photo box paints a blurred color ThumbHash preview behind the delayed spinner.
+- When *_360px.webp arrives, the timeline photo fades in over the ThumbHash and the spinner hides.
+- Single photos and 2-photo rows upgrade to *_800px.webp one at a time in the background, newest first.
+- Three-photo row cells stay on *_360px.webp in the timeline and do not fetch *_800px.webp.
+- Portrait photos up to 2.2:1 aspect ratio save 800px-tall medium files (600x800 for 3:4) and keep 1600px large files.
+- Uploads under 500 KB still resize to 800px wide for medium thumbnails.
+- The lightbox opens at its final fit size with no size jump, shows a delayed bottom-left spinner during *_1600px.webp loads, and retries a 404 briefly.
+- User A sees their own upload from blob: URLs with zero GET requests to /uploads/*.
+Edge Cases:
+- Transparent PNG: the blurred ThumbHash hides completely after the image loads so transparent areas stay clean.
+- Older upload with no *_360px.webp on disk: the server omits the preview URL (zero 404s), sends a lazy ThumbHash, and the client loads *_800px.webp directly.
+- Failed or offline image load: the spinner stops on error while the ThumbHash stays visible until reconnect retries succeed.
