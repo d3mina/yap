@@ -22,9 +22,6 @@ public class GifFfmpegHelper
     /// <summary>Whether ffmpeg+ffprobe are available on this system.</summary>
     public static bool IsAvailable { get; private set; }
 
-    /// <summary>Whether the detected ffmpeg build includes the libjxl encoder for JPEG XL photo thumbnails.</summary>
-    public static bool HasLibJxl { get; private set; }
-
     // This probe is the only one on the server: VideoService and VoiceService read IsAvailable and write no warning
     // of their own. So the text names each feature that needs ffmpeg, not only the GIFs.
     private const string NotFoundWarning =
@@ -63,42 +60,13 @@ public class GifFfmpegHelper
             var exited = process.WaitForExit(3000);
             if (!exited) { try { process.Kill(entireProcessTree: true); } catch { } }
             IsAvailable = exited && process.ExitCode == 0;
-            HasLibJxl = IsAvailable && DetectEncoder("libjxl");
-            if (IsAvailable) _logger.LogInformation("ffmpeg detected and available (libjxl: {HasLibJxl})", HasLibJxl);
+            if (IsAvailable) _logger.LogInformation("ffmpeg detected and available");
             else _logger.LogWarning(NotFoundWarning);
         }
         catch
         {
             IsAvailable = false;
-            HasLibJxl = false;
             _logger.LogWarning(NotFoundWarning);
-        }
-    }
-
-    private static bool DetectEncoder(string encoderName)
-    {
-        try
-        {
-            var psi = new ProcessStartInfo("ffmpeg", "-hide_banner -encoders")
-            {
-                RedirectStandardOutput = true,
-                RedirectStandardError = true,
-                UseShellExecute = false,
-                CreateNoWindow = true
-            };
-            using var process = Process.Start(psi);
-            if (process == null) return false;
-            var stdoutTask = process.StandardOutput.ReadToEndAsync();
-            process.ErrorDataReceived += static (_, _) => { };
-            process.BeginErrorReadLine();
-            var exited = process.WaitForExit(3000);
-            if (!exited) { try { process.Kill(entireProcessTree: true); } catch { } return false; }
-            if (process.ExitCode != 0) return false;
-            return stdoutTask.GetAwaiter().GetResult().Contains($" {encoderName} ", StringComparison.Ordinal);
-        }
-        catch
-        {
-            return false;
         }
     }
 
@@ -257,95 +225,6 @@ public class GifFfmpegHelper
         await _transcodeSemaphore.WaitAsync(ct);
         try { return await transcode(); }
         finally { _transcodeSemaphore.Release(); }
-    }
-
-    /// <summary>
-    /// Encodes an uncompressed RGB24 frame into a JPEG XL file via ffmpeg's libjxl encoder.
-    /// Pipes pixels over stdin so ImageService reuses its already-oriented, Lanczos3-resized image without a second
-    /// JPEG decode or lossy WebP intermediate, and writes to a temp file before moving so partial JXL files are never served.
-    /// </summary>
-    internal async Task<bool> EncodeJxlFromRgb24Async(
-        byte[] rgb24, int width, int height, string dstPath, double distance, int effort, CancellationToken ct = default)
-    {
-        if (!HasLibJxl || width <= 0 || height <= 0) return false;
-
-        return await LimitedAsync(async () =>
-        {
-            var tmpPath = $"{dstPath}.{Guid.NewGuid():N}.tmp.jxl";
-            // Explicit sRGB primaries/transfer silence libjxl warnings and keep colors consistent across browsers.
-            var dist = distance.ToString("0.##", CultureInfo.InvariantCulture);
-            var args = $"-hide_banner -nostats -y -f rawvideo -pix_fmt rgb24 -s {width}x{height} " +
-                       $"-color_primaries bt709 -color_trc iec61966-2-1 -color_range pc -i pipe:0 " +
-                       $"-frames:v 1 -c:v libjxl -distance {dist} -effort {effort} -f image2 -update 1 \"{tmpPath}\"";
-            try
-            {
-                var (exit, stderr) = await RunWithStdinAsync("ffmpeg", args, rgb24, 30_000, ct);
-                if (exit != 0 || !File.Exists(tmpPath) || new FileInfo(tmpPath).Length == 0)
-                {
-                    _logger.LogWarning("ffmpeg libjxl encode failed for {Dst} (exit={Exit}): {Stderr}", dstPath, exit, TruncateTail(stderr));
-                    TryDelete(tmpPath);
-                    return false;
-                }
-                File.Move(tmpPath, dstPath, overwrite: true);
-                return true;
-            }
-            catch (Exception ex) when (ex is not OperationCanceledException)
-            {
-                _logger.LogWarning(ex, "ffmpeg libjxl encode failed for {Dst}", dstPath);
-                TryDelete(tmpPath);
-                return false;
-            }
-        }, ct);
-    }
-
-    private async Task<(int ExitCode, string Stderr)> RunWithStdinAsync(
-        string fileName, string args, byte[] stdinBytes, int timeoutMs, CancellationToken ct)
-    {
-        var psi = new ProcessStartInfo(fileName, args)
-        {
-            RedirectStandardInput = true,
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
-            UseShellExecute = false,
-            CreateNoWindow = true
-        };
-
-        using var process = Process.Start(psi);
-        if (process == null) return (-1, "Failed to start process");
-
-        // Drain both output pipes concurrently with stdin writes so OS pipe buffers cannot fill and deadlock.
-        var stdoutTask = process.StandardOutput.ReadToEndAsync(ct);
-        var stderrTask = process.StandardError.ReadToEndAsync(ct);
-
-        using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        timeoutCts.CancelAfter(timeoutMs);
-        try
-        {
-            try
-            {
-                await process.StandardInput.BaseStream.WriteAsync(stdinBytes, timeoutCts.Token);
-                await process.StandardInput.BaseStream.FlushAsync(timeoutCts.Token);
-            }
-            catch (IOException)
-            {
-                // ffmpeg may exit early on invalid args or error before reading all of stdin; read its exit code below.
-            }
-            finally
-            {
-                try { process.StandardInput.Close(); } catch { }
-            }
-
-            await process.WaitForExitAsync(timeoutCts.Token);
-            _ = await stdoutTask;
-            return (process.ExitCode, await stderrTask);
-        }
-        catch (OperationCanceledException)
-        {
-            try { process.Kill(entireProcessTree: true); } catch { }
-            if (ct.IsCancellationRequested) throw;
-            _logger.LogWarning("{Cmd} timed out after {TimeoutMs}ms", fileName, timeoutMs);
-            return (-1, "Timeout");
-        }
     }
 
     // Internal, not private: VoiceService and VideoService run ffmpeg through here instead of a process runner of their own.

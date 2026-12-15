@@ -92,11 +92,6 @@
     }
 }
 
-/* Keep <picture> transparent to flex/block layout so <img> stays a direct flex item in fit mode and block child in fill mode. */
-.modal-stage picture {
-    display: contents;
-}
-
 .modal-stage img {
     /* margin:auto centres a smaller picture but, unlike justify-content:center, lets a larger
        one overflow to the right only, so the left edge is always reachable by scrolling. */

@@ -323,7 +323,7 @@ app.UseStaticFiles(new StaticFileOptions
 //   has no type for goes on to it, and it has the full map and no headers.
 var uploadContentTypes = new Microsoft.AspNetCore.StaticFiles.FileExtensionContentTypeProvider(new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
 {
-    [".jpg"] = "image/jpeg", [".jpeg"] = "image/jpeg", [".png"] = "image/png", [".gif"] = "image/gif", [".webp"] = "image/webp", [".jxl"] = "image/jxl",
+    [".jpg"] = "image/jpeg", [".jpeg"] = "image/jpeg", [".png"] = "image/png", [".gif"] = "image/gif", [".webp"] = "image/webp",
     [".bmp"] = "image/bmp", [".tiff"] = "image/tiff", [".tif"] = "image/tiff",
     [".mp4"] = "video/mp4", [".m4v"] = "video/mp4", [".webm"] = "video/webm", [".mov"] = "video/quicktime", [".avi"] = "video/x-msvideo", [".mkv"] = "video/x-matroska",
     [".3gp"] = "video/3gpp", [".3g2"] = "video/3gpp2",

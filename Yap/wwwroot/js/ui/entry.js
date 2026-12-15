@@ -78,11 +78,10 @@ function pictures(list, onOpen) {
 
 function sized(m) {
   const node = picture(m);
-  const target = node.tagName === 'PICTURE' ? node.querySelector('img') : node;
   if (m.width && m.height) {   // its own size (a GIF's pixels, a picture's or a poster's), no wider than the panel, no taller than the 240 px cap
-    target.style.width = `${m.width}px`;   // not 100%: the frame fits its content
-    target.style.aspectRatio = `${m.width} / ${m.height}`;
-    target.style.maxWidth = `min(100%, ${m.width}px, ${Math.round(240 * m.width / m.height)}px)`;
+    node.style.width = `${m.width}px`;   // not 100%: the frame fits its content
+    node.style.aspectRatio = `${m.width} / ${m.height}`;
+    node.style.maxWidth = `min(100%, ${m.width}px, ${Math.round(240 * m.width / m.height)}px)`;
   }
   return node;
 }
@@ -93,15 +92,7 @@ function picture(m) {
   if (m.kind === 'gif' && !m.isImage) return gifLoop(m.src, 'pin-gif');
   const local = m.kind === 'image' ? localImage(m.original) : null;
   const img = el('img', { class: 'pin-picture', src: local ?? m.src, alt: '', loading: 'lazy' });
-  if (local) {
-    img.addEventListener('error', () => { if (img.src.startsWith('blob:')) img.src = m.src; }, { once: true });
-    return img;
-  }
-  if (m.kind === 'image' && m.srcJxl) {
-    const source = el('source', { srcset: m.srcJxl, type: 'image/jxl' });
-    img.addEventListener('error', () => { if (source.isConnected) source.remove(); }, { once: true });
-    return el('picture', null, source, img);
-  }
+  if (local) img.addEventListener('error', () => { if (img.src.startsWith('blob:')) img.src = m.src; }, { once: true });
   return img;
 }
 

@@ -34,11 +34,9 @@ public sealed record VoiceDto(string Src, int DurationMs, string Peaks);
 
 /// <summary>One uploaded image in three files: Original is the file as uploaded, in its own format and size, which the
 /// viewer's Download control saves (TL-24); the row shows Medium and the viewer shows Large (MR-24, TL-22).
-/// MediumJxl and LargeJxl are optional progressive JPEG XL variants generated for JPEG photo uploads so supporting
-/// browsers load them via &lt;picture&gt; while other browsers fall back to the WebP Medium/Large URLs.
 /// Width and Height are the medium picture's pixels, so the row has its box before the file loads and nothing moves
 /// when it arrives; null when the file is gone, and the row then uses its fallback box.</summary>
-public sealed record ImageDto(string Original, string Medium, string Large, int? Width, int? Height, string? MediumJxl = null, string? LargeJxl = null);
+public sealed record ImageDto(string Original, string Medium, string Large, int? Width, int? Height);
 
 /// <summary>Width and Height are the poster's pixels, the shape the row shows before and after play; null without a
 /// poster (no ffmpeg), and the row then takes the shape of whatever loads.</summary>

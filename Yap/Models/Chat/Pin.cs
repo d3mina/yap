@@ -31,8 +31,7 @@ public sealed record Pin(Guid MessageId, string Username, string? Text, DateTime
 /// </summary>
 public sealed record PinMedia(string Kind, string? Src = null, string? Poster = null, int? Width = null, int? Height = null,
     string? Title = null, string? Site = null, int? DurationMs = null, string? Peaks = null,
-    string? Large = null, string? Original = null, bool? IsImage = null, string? Url = null,
-    string? SrcJxl = null, string? LargeJxl = null);
+    string? Large = null, string? Original = null, bool? IsImage = null, string? Url = null);
 
 /// <summary>
 /// The media list of a stored pin. Pins made before 2026-10-23 hold one object (the first picture only) or null, and

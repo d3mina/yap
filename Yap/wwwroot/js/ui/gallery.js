@@ -9,18 +9,6 @@ import { localImage } from '../sender.js';
 
 const DOUBLE_TAP_MS = 300, DOUBLE_TAP_PX = 25, DRAG_CLOSE_PX = 120, DRAG_FADE_PX = 300, HINT_MS = 4000;
 
-// One-time 1x1 JPEG XL decode probe so offscreen lightbox preloads request only .jxl on supporting browsers and
-// only .webp on browsers without JXL support.
-let jxlProbe = null;
-function supportsJxl() {
-  return jxlProbe ??= new Promise(resolve => {
-    const test = new Image();
-    test.onload = () => resolve(test.naturalWidth === 1);
-    test.onerror = () => resolve(false);
-    test.src = 'data:image/jxl;base64,/woAEBAJCAQBACAASxKlQoUkHAA=';
-  });
-}
-
 // The installed app on iOS: navigator.standalone is WebKit's own flag for it (web.dev advises it over the user agent).
 // Only there Download goes through the share sheet; see the handler below.
 const SHARE_FILES = navigator.standalone === true && typeof navigator.canShare === 'function';
@@ -41,59 +29,34 @@ export function openGallery(images, startIndex = 0, { ownerId = null, onClose = 
   const pendingLarge = new Map();   // index -> offscreen Image fetching large; aborted on close
   const upgraded = new Set();       // indices whose large upgrade has already started or is not needed
 
-  // Shows the already-cached medium image right away (JXL or WebP via <picture>) and upgrades to large offscreen so
-  // slow links never stare at a black screen while _1600px downloads. Offscreen decode avoids a blank frame on swap.
+  // Shows the already-cached medium image right away and upgrades to large offscreen so slow links never stare at a
+  // black screen while _1600px.webp downloads. Offscreen decode avoids a blank frame during the src swap.
   function upgrade(index) {
     if (closed || upgraded.has(index)) return;
     const image = images[index];
     const stage = stages[index];
     const img = stage?.querySelector('img');
     if (!image || !img) return;
-    if (localImage(image.original) || (!image.large && !image.largeJxl) || (image.large === image.medium && !image.largeJxl)) {
-      upgraded.add(index);
-      return;
-    }
+    if (localImage(image.original) || !image.large || image.large === image.medium) { upgraded.add(index); return; }
     upgraded.add(index);
-    const loadLarge = (url, isJxl) => {
-      if (closed || !url) return;
-      const hi = new Image();
-      pendingLarge.set(index, hi);
-      const finish = () => { if (pendingLarge.get(index) === hi) pendingLarge.delete(index); };
-      hi.onload = () => {
-        finish();
-        const decoded = hi.decode ? hi.decode().catch(() => {}) : Promise.resolve();
-        decoded.then(() => {
-          if (closed) return;
-          const source = stage.querySelector('picture > source');
-          if (isJxl && source) {
-            source.srcset = url;
-            img.src = image.large ?? image.medium;
-          } else {
-            source?.remove();
-            img.src = url;
-          }
-          stage.classList.remove('loading');
-        });
-      };
-      hi.onerror = () => {
-        finish();
-        // Medium stays visible when large is still generating or unreachable; stop the spinner if medium also failed.
-        if (img.dataset.mediumFailed) {
-          if (isJxl && image.large && image.large !== image.medium) { loadLarge(image.large, false); return; }
-          stage.classList.remove('loading');
-        }
-      };
-      hi.src = url;
-    };
-    if (image.largeJxl) {
-      supportsJxl().then(ok => {
+    const hi = new Image();
+    pendingLarge.set(index, hi);
+    const finish = () => { if (pendingLarge.get(index) === hi) pendingLarge.delete(index); };
+    hi.onload = () => {
+      finish();
+      const decoded = hi.decode ? hi.decode().catch(() => {}) : Promise.resolve();
+      decoded.then(() => {
         if (closed) return;
-        if (ok) loadLarge(image.largeJxl, true);
-        else if (image.large && image.large !== image.medium) loadLarge(image.large, false);
+        img.src = image.large;
+        stage.classList.remove('loading');
       });
-    } else {
-      loadLarge(image.large, false);
-    }
+    };
+    hi.onerror = () => {
+      finish();
+      // Medium stays on screen when large is still being generated or unreachable; stop the spinner if medium also failed.
+      if (img.dataset.mediumFailed) stage.classList.remove('loading');
+    };
+    hi.src = image.large;
   }
 
   strip.append(...images.map((image, i) => {
@@ -101,7 +64,6 @@ export function openGallery(images, startIndex = 0, { ownerId = null, onClose = 
     const local = localImage(image.original);
     const initialSrc = local ?? image.medium ?? image.large;
     const img = el('img', { src: initialSrc, alt: 'Full size image', draggable: 'false', loading: i === startIndex ? 'eager' : 'lazy' });
-    const source = !local && image.mediumJxl ? el('source', { srcset: image.mediumJxl, type: 'image/jxl' }) : null;
     if (!(img.complete && img.naturalWidth)) stage.classList.add('loading');
     img.addEventListener('load', () => stage.classList.remove('loading'));
     img.addEventListener('error', () => {
@@ -109,11 +71,6 @@ export function openGallery(images, startIndex = 0, { ownerId = null, onClose = 
         img.src = image.medium ?? image.large;
         upgraded.delete(i);
         upgrade(i);
-        return;
-      }
-      if (source?.isConnected) {
-        // Medium JXL failed (e.g. missing file); drop <source> so the <img> falls back to medium WebP.
-        source.remove();
         return;
       }
       if (image.large && image.large !== image.medium && img.getAttribute('src') === image.medium) {
@@ -124,7 +81,7 @@ export function openGallery(images, startIndex = 0, { ownerId = null, onClose = 
       }
       stage.classList.remove('loading');
     });
-    stage.append(source ? el('picture', null, source, img) : img);
+    stage.append(img);
     stages.push(stage);
     return stage;
   }));
@@ -194,13 +151,13 @@ export function openGallery(images, startIndex = 0, { ownerId = null, onClose = 
   }
   let lastTap = null;
   modal.addEventListener('pointerup', e => {
-    const img = e.target.closest('.modal-stage img');
+    const img = e.target.closest('.modal-stage > img');
     if (!img) { lastTap = null; return; }
     const r = img.getBoundingClientRect();
     const tap = { t: e.timeStamp, x: e.clientX, y: e.clientY, rx: (e.clientX - r.left) / r.width, ry: (e.clientY - r.top) / r.height };
     const isDouble = lastTap && tap.t - lastTap.t < DOUBLE_TAP_MS && Math.hypot(tap.x - lastTap.x, tap.y - lastTap.y) < DOUBLE_TAP_PX;
     lastTap = isDouble ? null : tap;
-    if (isDouble) toggleFill(img.closest('.modal-stage'), tap.rx, tap.ry);
+    if (isDouble) toggleFill(img.parentElement, tap.rx, tap.ry);
   });
 
   // drag down to close, fit mode on touch (TL-27)

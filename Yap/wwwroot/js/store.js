@@ -208,7 +208,7 @@ export const hasMedia = m => m.images.length > 0 || m.videos.length > 0 || m.gif
 // GIF opens the viewer), the voice note; for a text row, the first link card with something to show.
 function pinMediaOf(m) {
   const list = [
-    ...m.images.map(i => ({ kind: 'image', src: i.medium, large: i.large, original: i.original, srcJxl: i.mediumJxl ?? null, largeJxl: i.largeJxl ?? null, width: i.width, height: i.height })),
+    ...m.images.map(i => ({ kind: 'image', src: i.medium, large: i.large, original: i.original, width: i.width, height: i.height })),
     ...m.videos.map(v => ({ kind: 'video', src: v.src, poster: v.poster, width: v.width, height: v.height })),
     ...m.gifs.map(g => g.src ? { kind: 'gif', src: g.src, isImage: g.isImage, width: g.width, height: g.height } : { kind: 'gif' }),
   ];

@@ -134,20 +134,10 @@ function caption(m) {
 // MR-25: rows of two or three, never a row of one.
 const ROWS = { 2: [2], 3: [3], 4: [2, 2], 5: [2, 3], 6: [3, 3], 7: [2, 2, 3], 8: [2, 3, 3], 9: [3, 3, 3], 10: [2, 2, 3, 3] };
 
-// Retries a failed gallery image; if a JXL <source> fails online after one retry, drop <source> so the next retry
-// falls back to the WebP URL instead of getting stuck on a missing or unsupported .jxl file.
-function galleryImageFailed(event) {
-  const img = event.target;
-  const source = img.parentElement?.tagName === 'PICTURE' ? img.parentElement.querySelector('source') : null;
-  if (source && navigator.onLine && Number(img.dataset.attempts) >= 1) source.remove();
-  imageFailed(event);
-}
-
 function imageGallery(m) {
   const open = index => openGallery(m.images, index, { ownerId: m.id });
   const item = (img, index, single) => {
-    const local = sender.localImage(img.original);
-    const src = local ?? img.medium;
+    const src = sender.localImage(img.original) ?? img.medium;
     // draggable=false: on Android a long press whose menu is suppressed (below) would start a drag of the picture instead
     const attrs = { src, alt: 'Uploaded image', class: 'gallery-image', loading: 'lazy', width: 800, height: single ? 600 : 800, draggable: 'false' };
     const wrapAttrs = { class: 'gallery-item', onclick: () => open(index), oncontextmenu: e => e.preventDefault() };
@@ -159,18 +149,15 @@ function imageGallery(m) {
       attrs.class += ' sized';
     }
     const elImg = el('img', attrs);
-    // Skip <picture> when local Blob URL is available: a <source> would make JXL browsers fetch over the network
-    // instead of painting the uploader's local file at 0 ms.
-    const media = !local && img.mediumJxl ? el('picture', null, el('source', { srcset: img.mediumJxl, type: 'image/jxl' }), elImg) : elImg;
     // No browser menu on a long press or a right click (MR-53): users who meant to show the row's bar long-pressed the
     // picture and got the save menu instead; the viewer's Download control replaces it. iOS needs the CSS touch-callout too.
-    const wrap = el('div', wrapAttrs, media);
+    const wrap = el('div', wrapAttrs, elImg);
     if (elImg.complete && elImg.naturalWidth) wrap.classList.add('image-loaded');
     elImg.addEventListener('load', () => wrap.classList.add('image-loaded'));
     elImg.addEventListener('error', e => {
       if (elImg.src.startsWith('blob:')) { elImg.src = img.medium; return; }
       wrap.classList.add('image-loaded');
-      galleryImageFailed(e);   // a poor connection: load again (MR-24)
+      imageFailed(e);   // a poor connection: load again (MR-24)
     });
     return wrap;
   };
