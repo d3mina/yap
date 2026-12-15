@@ -1,0 +1,17 @@
+Change: Add an inline expandable detail row to the Admin Media table showing per-variant files on disk, pixel dimensions, file sizes, direct links, total disk size, and image ThumbHash preview.
+Preconditions: Persistence is enabled. An admin user is signed in, and the room has at least one uploaded photo and one uploaded video.
+User Flow:
+1. Open `/admin#media` on desktop and phone viewports.
+2. Click the photo row (outside the thumbnail link and Delete button).
+3. Inspect the expanded detail row, then click the video row.
+4. Click the thumbnail link or Delete button inside a row.
+5. Click the close button (`×`) or click the selected row again.
+Expected Result:
+- Clicking the photo row opens a `.detail-row` directly beneath it without reloading the table.
+- The photo detail panel shows total file count and combined disk size, lists `Original`, `Large`, `Medium`, and `Preview` with format, pixel dimensions, byte size, and an `Open` link, and shows a ThumbHash swatch with its byte size.
+- Clicking the video row closes the photo detail row and opens the video detail row showing `Compressed` (or `Original`) and `Poster` with sizes and links.
+- Clicking the thumbnail link, audio player, or Delete button runs its own action and does not toggle the detail row.
+- Clicking `×` or clicking the selected row again closes the detail row.
+Edge Cases:
+- Older photo upload with no `_360px.webp` file on disk: detail panel omits `Preview`, lists the remaining files, and still shows the ThumbHash swatch.
+- Non-admin user calling `GET /api/admin/media/{id}` receives 404.

@@ -524,6 +524,14 @@ public partial class GifService
             .ToList();
     }
 
+    /// <summary>Maps a local GIF URL (/uploads/gifs/* or /gif-cache/*) to its disk path, or null for remote URLs.</summary>
+    public string? ResolveUrlPath(string? url) => url switch
+    {
+        not null when url.StartsWith("/uploads/gifs/", StringComparison.Ordinal) => Path.Combine(CustomUploadsDir, Path.GetFileName(url)),
+        not null when url.StartsWith("/gif-cache/", StringComparison.Ordinal) => Path.Combine(CacheDir, Path.GetFileName(url)),
+        _ => null,
+    };
+
     /// <summary>Maps an entry's local URL back to its disk path. Null when only remote URLs exist.</summary>
     private string? ResolveLocalFile(GifEntry entry)
     {
@@ -531,12 +539,7 @@ public partial class GifService
         // local video URL from the older pipeline.
         foreach (var url in new[] { entry.GifUrl, entry.Mp4Url, entry.WebmUrl })
         {
-            var path = url switch
-            {
-                not null when url.StartsWith("/uploads/gifs/") => Path.Combine(CustomUploadsDir, Path.GetFileName(url)),
-                not null when url.StartsWith("/gif-cache/") => Path.Combine(CacheDir, Path.GetFileName(url)),
-                _ => null,
-            };
+            var path = ResolveUrlPath(url);
             if (path != null && File.Exists(path)) return path;
         }
         return null;
