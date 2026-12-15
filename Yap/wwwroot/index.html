@@ -201,6 +201,7 @@
             <symbol id="i-eye-line" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></symbol>
             <symbol id="i-eye-off-line" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24"/><line x1="1" y1="1" x2="23" y2="23"/></symbol>
             <symbol id="i-film" viewBox="0 0 24 24" fill="currentColor"><path d="M18 3v2h-2V3H8v2H6V3H4v18h2v-2h2v2h8v-2h2v2h2V3h-2zM8 17H6v-2h2v2zm0-4H6v-2h2v2zm0-4H6V7h2v2zm10 8h-2v-2h2v2zm0-4h-2v-2h2v2zm0-4h-2V7h2v2z"/></symbol>
+            <symbol id="i-forward" viewBox="0 0 24 24" fill="currentColor"><path d="M14 9V5l7 7-7 7v-4.1c-5 0-8.5 1.6-11 5.1 1-5 4-10 11-11z"/></symbol>
             <symbol id="i-gear" viewBox="0 0 24 24" fill="currentColor"><path d="M19.14 12.94c.04-.3.06-.61.06-.94 0-.32-.02-.64-.07-.94l2.03-1.58a.49.49 0 0 0 .12-.61l-1.92-3.32a.49.49 0 0 0-.59-.22l-2.39.96c-.5-.38-1.03-.7-1.62-.94l-.36-2.54a.484.484 0 0 0-.48-.41h-3.84c-.24 0-.43.17-.47.41l-.36 2.54c-.59.24-1.13.57-1.62.94l-2.39-.96a.49.49 0 0 0-.59.22L2.74 8.87c-.12.21-.08.47.12.61l2.03 1.58c-.05.3-.07.62-.07.94s.02.64.07.94l-2.03 1.58a.49.49 0 0 0-.12.61l1.92 3.32c.12.22.37.29.59.22l2.39-.96c.5.38 1.03.7 1.62.94l.36 2.54c.05.24.24.41.48.41h3.84c.24 0 .44-.17.47-.41l.36-2.54c.59-.24 1.13-.56 1.62-.94l2.39.96c.22.08.47 0 .59-.22l1.92-3.32c.12-.22.07-.47-.12-.61l-2.01-1.58zM12 15.6A3.6 3.6 0 1 1 12 8.4a3.6 3.6 0 0 1 0 7.2z"/></symbol>
             <symbol id="i-grid" viewBox="0 0 24 24" fill="currentColor"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></symbol>
             <symbol id="i-image" viewBox="0 0 24 24" fill="currentColor"><path d="M21 19V5c0-1.1-.9-2-2-2H5c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h14c1.1 0 2-.9 2-2zM8.5 13.5l2.5 3.01L14.5 12l4.5 6H5l3.5-4.5z"/></symbol>
@@ -590,6 +591,9 @@
                 <button class="action-btn action-reply" type="button" title="Reply">
                     <svg data-icon="reply" width="18" height="18"></svg>
                 </button>
+                <button class="action-btn action-forward" type="button" title="Forward" aria-label="Forward">
+                    <svg data-icon="forward" width="18" height="18"></svg>
+                </button>
                 <button class="action-btn action-gif-fav" type="button" title="Add to favorites" hidden>
                     <svg data-icon="star" width="18" height="18"></svg>
                 </button>
@@ -631,6 +635,10 @@
         <div class="more-menu-layer">
             <div class="more-menu-backdrop"></div>
             <div class="more-menu">
+                <button class="more-menu-item" type="button" data-action="forward">
+                    <svg data-icon="forward" width="18" height="18"></svg>
+                    <span>Forward Message</span>
+                </button>
                 <button class="more-menu-item" type="button" data-action="copy">
                     <svg data-icon="copy" width="18" height="18"></svg>
                     <span>Copy Text</span>
@@ -678,6 +686,49 @@
                 </div>
             </div>
         </div>
+    </template>
+
+    <!-- The forward dialog (js/ui/forward.js). Centered modal on desktop, bottom sheet on phone. -->
+    <template id="t-forward-dialog">
+        <div class="forward-overlay">
+            <div class="forward-dialog" role="dialog" aria-modal="true" aria-labelledby="forward-title">
+                <div class="forward-head">
+                    <h3 id="forward-title" class="forward-title">Forward Message</h3>
+                    <button class="forward-close" type="button" title="Close" aria-label="Close">✕</button>
+                </div>
+                <div class="forward-preview">
+                    <img class="forward-preview-thumb" alt="" hidden>
+                    <div class="forward-preview-body">
+                        <div class="forward-preview-text"></div>
+                        <div class="forward-preview-media" hidden></div>
+                    </div>
+                </div>
+                <label class="forward-search">
+                    <svg data-icon="search" width="16" height="16" aria-hidden="true"></svg>
+                    <input class="forward-search-input" type="text" placeholder="Search people or rooms..." aria-label="Search people or rooms" autocomplete="off" spellcheck="false">
+                    <button class="forward-search-clear" type="button" title="Clear search" aria-label="Clear search" hidden>✕</button>
+                </label>
+                <div class="forward-list" role="listbox" aria-multiselectable="true"></div>
+                <div class="forward-actions">
+                    <button class="confirm-cancel forward-cancel" type="button">Cancel</button>
+                    <button class="confirm-ok forward-send" type="button" disabled>Send</button>
+                </div>
+            </div>
+        </div>
+    </template>
+
+    <template id="t-forward-target">
+        <button class="forward-target" type="button" role="option" aria-selected="false">
+            <span class="forward-target-icon"></span>
+            <span class="forward-target-names">
+                <span class="forward-target-name"></span>
+                <span class="forward-target-sub" hidden></span>
+            </span>
+            <span class="forward-target-badge" hidden></span>
+            <span class="forward-check" aria-hidden="true">
+                <svg data-icon="check" width="14" height="14" stroke-width="3"></svg>
+            </span>
+        </button>
     </template>
 
     <!-- The editor in the row (MR-58). -->

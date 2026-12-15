@@ -1,0 +1,20 @@
+Change: Add message forwarding to direct messages and writable rooms without re-uploading media.
+Preconditions: Three signed-in accounts (one admin and two regular users), at least one public room, and one admin-only room.
+User Flow:
+1. User A opens a direct message with User B, uploads a photo with a caption, and sends it.
+2. User A opens the Forward dialog from the message action bar or the More menu.
+3. User A selects User C and the public room, then clicks Send.
+4. User A deletes the original message in User B's direct message.
+5. User B replies to a message in the public room, opens More on that reply, clicks Forward Message, searches for User C, and sends it.
+6. On a phone viewport (390x844), User C taps the photo message from User A, taps Forward in the action bar, selects User B in the bottom sheet, and taps Send.
+Expected Result:
+- User C and the public room receive the photo and caption as normal messages with no forwarded label or wrapper.
+- The forwarded photo uses the exact same server image URL as the first upload, with no new upload request and no duplicate files on disk.
+- After User A deletes the original message, admin media cleanup still counts the upload as referenced and User C's photo still loads.
+- User B's forwarded reply appears to User C as a normal message with no reply quote.
+- Non-admin users do not see admin-only rooms, the system bot, or themselves in the forward picker.
+- On a phone viewport, the picker opens as a bottom sheet without auto-focusing search.
+Edge Cases:
+- Forward a GIF, a video, and a voice message and verify each reuses its existing server file or GIF entry.
+- Forward a message while offline, open the target conversation offline to confirm the pending row shows the media, then reconnect and verify delivery.
+- Pending rows, system lines, and messages whose only attachment is a deleted GIF do not show the Forward action.
