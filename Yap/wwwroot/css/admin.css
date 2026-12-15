@@ -1345,48 +1345,78 @@
 /* .page-admin in front: it must beat .page-admin .section-hint by specificity, not by source order. */
 .page-admin .media-prune .section-hint { margin: 0.5rem 0 0; }
 
-/* Media row detail panel (AD-19): per-variant files on disk and image ThumbHash preview */
-.media-detail-panel .detail-header-info {
-    min-width: 0;
+/* Media row detail panel (AD-19): slim inline list of variant files on disk */
+.users-table tbody tr.detail-row:hover {
+    background: transparent;
 }
-.media-detail-panel .detail-header-info h4 {
-    word-break: break-word;
+.media-detail-panel {
+    background: var(--bg-sidebar);
+    border-left: 3px solid var(--accent-primary);
+    padding: 0.2rem 0.75rem;
 }
-/* Prevent the inner variant table header from sticking over the outer Media table header during vertical scroll. */
-.media-detail-panel .table-wrapper {
-    max-height: none;
+.media-detail-status {
+    color: var(--text-muted);
+    font-size: 0.75rem;
+    padding: 0.15rem 0;
 }
-.media-detail-panel .detail-table th {
-    position: static;
-    z-index: auto;
+.media-variants-table {
+    width: auto;
+    border-collapse: collapse;
+    font-size: 0.75rem;
+    line-height: 1.25;
+}
+/* Beat .users-table td and tbody tr:hover by specificity so variant rows stay compact and calm. */
+.detail-row .media-variants-table > tbody > tr > td {
+    padding: 0.18rem 1rem 0.18rem 0;
+    color: var(--text-primary);
+    border-bottom: 1px solid color-mix(in srgb, var(--border-dark) 45%, transparent);
+    white-space: nowrap;
+}
+.detail-row .media-variants-table > tbody > tr > td:last-child {
+    padding-right: 0;
+}
+.detail-row .media-variants-table > tbody > tr:last-child > td {
+    border-bottom: none;
+}
+.detail-row .media-variants-table > tbody > tr:hover {
+    background: transparent;
+}
+.detail-row .media-variants-table .action-pill {
+    padding: 0 0.4rem;
+    font-size: 0.6875rem;
+    line-height: 1.35;
+}
+.media-variant-label {
+    font-weight: 500;
 }
 .media-variant-link {
     color: var(--accent-primary);
     text-decoration: none;
     font-weight: 500;
-    white-space: nowrap;
 }
 .media-variant-link:hover {
     text-decoration: underline;
 }
-.media-thumbhash-row {
-    display: flex;
+.detail-row .media-variant-extra > td {
+    color: var(--text-muted);
+}
+.media-variants-total {
+    font-size: 0.6875rem;
+}
+.media-thumbhash-cell {
+    display: inline-flex;
     align-items: center;
-    gap: 0.625rem;
-    margin-top: 0.75rem;
+    gap: 0.4rem;
+    vertical-align: middle;
 }
 .media-thumbhash-swatch {
-    width: 32px;
-    height: 32px;
-    border-radius: 4px;
+    width: 14px;
+    height: 14px;
+    border-radius: 3px;
     background-size: cover;
     background-position: center;
     border: 1px solid var(--border-dark);
     flex-shrink: 0;
-}
-.media-thumbhash-label {
-    color: var(--text-muted);
-    font-size: 0.8125rem;
 }
 
 /* Diagnostics */

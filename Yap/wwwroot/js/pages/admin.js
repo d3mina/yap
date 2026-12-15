@@ -1007,45 +1007,48 @@ function media(host) {
     if (same) return;
     tr.classList.add('selected');
     // Insert the detail row directly beneath the clicked row so thumbnails and audio players do not redraw.
-    const detailTr = el('tr', { class: 'detail-row' }, el('td', { colspan: '8' }, mediaDetailPanel(r, closeDetail)));
+    const detailTr = el('tr', { class: 'detail-row' }, el('td', { colspan: '8' }, mediaDetailPanel(r)));
     tr.after(detailTr);
     openTr = tr;
     openDetail = detailTr;
   };
-  function mediaDetailPanel(r, close) {
-    const summary = el('span', { class: 'user-username' }, '');
-    const loading = el('div', { class: 'detail-loading' }, 'Loading...');
-    const panel = el('div', { class: 'user-detail-panel media-detail-panel' },
-      el('div', { class: 'detail-header' },
-        el('div', { class: 'detail-header-info' },
-          el('h4', null, r.originalFileName || 'Uploaded file'),
-          summary),
-        el('button', { class: 'detail-close', type: 'button', title: 'Close', onclick: e => { e.stopPropagation(); close(); } }, '×')),
-      loading);
+  function mediaDetailPanel(r) {
+    const loading = el('div', { class: 'media-detail-status' }, 'Loading...');
+    const panel = el('div', { class: 'media-detail-panel' }, loading);
     api.get(`/api/admin/media/${r.id}`).then(d => {
       if (!panel.isConnected) return;
       const variants = d.variants ?? [];
-      summary.textContent = variants.length
-        ? `${variants.length} ${variants.length === 1 ? 'file' : 'files'}, ${size(d.totalBytes ?? 0)} total`
-        : 'No files on disk';
-      const body = [];
-      if (variants.length) {
-        body.push(table(['Variant', 'Format', 'Dimensions', 'Size', ''], variants.map(v => el('tr', null,
-          td(v.label),
-          td(pill(v.format, 'action-default')),
-          td(v.width && v.height ? `${v.width} × ${v.height}` : '-'),
-          td(size(v.bytes ?? 0)),
-          td(el('a', { href: v.url, target: '_blank', rel: 'noopener', class: 'media-variant-link' }, 'Open')))), 'detail-table'));
-      } else {
-        body.push(el('span', { class: 'no-data' }, 'No files found on disk.'));
+      if (!variants.length) {
+        loading.replaceWith(el('div', { class: 'media-detail-status' }, 'No files found on disk.'));
+        return;
       }
+      const rows = variants.map(v => el('tr', null,
+        td(v.label, 'media-variant-label'),
+        td(pill(v.format, 'action-default')),
+        td(v.width && v.height ? `${v.width} × ${v.height}` : '-'),
+        td(size(v.bytes ?? 0)),
+        td(el('a', { href: v.url, target: '_blank', rel: 'noopener', class: 'media-variant-link' }, 'Open'))));
+      const totalLabel = variants.length > 1 ? `Total ${size(d.totalBytes ?? 0)}` : '';
       if (d.thumbHash) {
         const previewUrl = thumbHashUrl(d.thumbHash);
-        body.push(el('div', { class: 'media-thumbhash-row' },
-          previewUrl ? el('span', { class: 'media-thumbhash-swatch', style: { backgroundImage: `url("${previewUrl}")` } }) : null,
-          el('span', { class: 'media-thumbhash-label' }, `ThumbHash (${d.thumbHashBytes ?? 0} B)`)));
+        rows.push(el('tr', { class: 'media-variant-extra' },
+          td(el('span', { class: 'media-thumbhash-cell' },
+            previewUrl ? el('span', { class: 'media-thumbhash-swatch', style: { backgroundImage: `url("${previewUrl}")` } }) : null,
+            'ThumbHash')),
+          td(''),
+          td(''),
+          td(`${d.thumbHashBytes ?? 0} B`),
+          td(totalLabel, 'media-variants-total')));
+      } else if (totalLabel) {
+        rows.push(el('tr', { class: 'media-variant-extra' },
+          td('Total'),
+          td(''),
+          td(''),
+          td(size(d.totalBytes ?? 0)),
+          td('')));
       }
-      loading.replaceWith(...body);
+      loading.replaceWith(el('table', { class: 'media-variants-table' },
+        el('tbody', null, rows)));
     }).catch(e => {
       if (panel.isConnected) loading.textContent = e.message;
     });
