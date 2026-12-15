@@ -68,6 +68,9 @@ jobs:
         uses: actions/checkout@v7
         with:
           ref: ${{ steps.target.outputs.ref }}
+          # Only maintainers can add the "preview" label, and the next step verifies the exact labeled commit SHA.
+          # Opt into fork PR checkout so labeled fork PRs build preview images under pull_request_target.
+          allow-unsafe-pr-checkout: true
           # Do not keep GITHUB_TOKEN in .git/config during docker build (especially on fork PR previews).
           persist-credentials: false
 
