@@ -224,7 +224,9 @@ public class VideoService(ILogger<VideoService> logger, GifFfmpegHelper ffmpeg)
     private static bool MeetsCopyRules(ProbeInfo probe, StreamInfo video, string extension, long fileSize)
     {
         if (extension is not (".mp4" or ".m4v" or ".mov")) return false;
-        if (video.Codec != "h264" || video.PixFmt != "yuv420p") return false;
+        // Browser WebCodecs H.264 encoders (Chromium and Apple VideoToolbox) emit full-range 8-bit 4:2:0
+        // (yuvj420p). Every browser decodes yuvj420p the same as yuv420p, so it takes the fast copy path too.
+        if (video.Codec != "h264" || video.PixFmt is not ("yuv420p" or "yuvj420p")) return false;
         if (video.Width is <= 0 or > CopyMaxWidth || video.Height <= 0 || video.Width % 2 != 0 || video.Height % 2 != 0) return false;
         var audio = probe.Streams.FirstOrDefault(s => s.Type == "audio");   // what -map 0:a:0? takes
         if (audio != null && (audio.Codec != "aac" || audio.Channels is < 1 or > 2)) return false;

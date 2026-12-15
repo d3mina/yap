@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Net;
 using System.Security.Claims;
 using System.Text;
@@ -484,6 +485,42 @@ public static class TusEndpoints
                 return result.Length == 0 ? Results.StatusCode(StatusCodes.Status202Accepted) : Results.Text(result, "application/json");
             }
             catch (IOException) { return Results.NotFound(new { error = "File not found" }); }
+        });
+
+        // Short upload speed check for clients without a recent TUS transfer. Signed-in clients only,
+        // bounded to 512 KB, and drained into a pooled buffer so no probe bytes touch disk.
+        const int maxProbeBytes = 512 * 1024;
+        app.MapPost("/api/upload-probe", async (HttpContext httpContext, UserService userService) =>
+        {
+            if (ResolveUser(httpContext, userService) is null)
+                return Results.StatusCode(StatusCodes.Status401Unauthorized);
+            if (httpContext.Request.ContentLength > maxProbeBytes)
+                return Results.StatusCode(StatusCodes.Status413PayloadTooLarge);
+
+            var buffer = ArrayPool<byte>.Shared.Rent(16_384);
+            try
+            {
+                long total = 0;
+                int read;
+                while ((read = await httpContext.Request.Body.ReadAsync(buffer, httpContext.RequestAborted)) > 0)
+                {
+                    total += read;
+                    if (total > maxProbeBytes)
+                        return Results.StatusCode(StatusCodes.Status413PayloadTooLarge);
+                }
+            }
+            catch (OperationCanceledException)
+            {
+                // The client aborts slow probes early once the speed is clearly below the slow threshold.
+                return Results.Empty;
+            }
+            finally
+            {
+                ArrayPool<byte>.Shared.Return(buffer);
+            }
+
+            httpContext.Response.Headers.CacheControl = "no-store";
+            return Results.NoContent();
         });
     }
 

@@ -1,0 +1,13 @@
+Change: Compress large photos and videos on the device when upload speed to Yap is slow, while keeping metadata and leaving fast connections unchanged.
+Preconditions: Signed-in user in a room. Test fixtures include a large JPEG photo with EXIF camera, GPS, DateTimeOriginal, and Orientation=6; an animated WebP; a large MP4/MOV video with AAC audio; and a WebM video with Opus audio.
+User Flow:
+1. On a fast connection (no throttle), attach and send the large JPEG photo and large video.
+2. On a slow upload link (throttled below 3 Mbps, or with Settings -> DEBUG INFO -> Mode set to Force slow), attach and send the large JPEG photo, animated WebP, and large MOV/MP4 video.
+3. Open Settings -> DEBUG INFO on desktop and phone (390 px width), click Measure upload speed, and switch Compression mode.
+4. Repeat the slow photo and MOV upload with WebP canvas encoding disabled and AudioEncoder removed (simulating iOS Safari 16.4-18.7), and repeat the slow video upload with VideoEncoder removed.
+Expected Result:
+1. Fast connection uploads exact original bytes and never fetches the lazy video encoder script.
+2. Slow connection compresses the JPEG photo on device (WebP on Chromium/Firefox, JPEG on Safari fallback), shrinks file size significantly, keeps Orientation=1 (upright after server AutoOrient) and exact EXIF Make, Model, DateTimeOriginal, and GPS tags on the stored server file, leaves the animated WebP intact, and compresses the MOV/MP4 video to an upright H.264 MP4 with AAC audio intact.
+3. Settings -> DEBUG INFO shows live measured upload speed, RTT, and device capability status with no horizontal overflow on 390 px width.
+4. Without WebCodecs, video upload falls back cleanly to original upload; without AudioEncoder, WebM/Opus video falls back to original upload rather than dropping audio.
+Edge Cases: Asymmetric links (fast download, slow upload) trigger compression; high-RTT broadband (20 Mbps, 200 ms RTT) stays on fast path; unauthenticated POST /api/upload-probe returns 401 and payloads over 512 KB return 413; cancelling during video compression aborts cleanly.

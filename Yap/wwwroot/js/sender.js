@@ -83,8 +83,8 @@ const gifRequest = g => g.entryId ? { entryId: g.entryId, searchText: g.searchTe
 // names the files by their place in that list.
 function partsOf(files, saved = null) {
   return files.map((file, i) => {
-    const { url = null, info = null, error = null } = saved?.[i] ?? {};
-    return { url, info, error, state: info ? 'done' : error ? 'failed' : 'waiting', sent: info ? file.size : 0, at: 0, job: null };
+    const { url = null, info = null, error = null, prepared = false } = saved?.[i] ?? {};
+    return { url, info, error, prepared, prepProgress: 0, state: info ? 'done' : error ? 'failed' : 'waiting', sent: info ? file.size : 0, at: 0, job: null };
   });
 }
 const settled = row => row.parts.every(p => p.state === 'done' || p.state === 'failed');
@@ -94,7 +94,7 @@ function saveParts(row) {
   // A row that left (removed, sent, or the person signed out) saves nothing: an upload that ends after a sign-out
   // must not write its record back into the store the sign-out emptied (GEN-05).
   if (!queue.includes(row)) return Promise.resolve();
-  return outbox.saveUploads(row, row.parts.map(({ url, info, error }) => ({ url, info, error })));
+  return outbox.saveUploads(row, row.parts.map(({ url, info, error, prepared }) => ({ url, info, error, prepared })));
 }
 
 // Local Blob URLs for images this tab just uploaded, keyed by the server's original URL. Keeping them avoids
@@ -307,7 +307,8 @@ async function post() {
 // socket: the browser may never report it. It is given up, and the run that follows takes it up again.
 function wake() {
   for (const row of queue) for (const part of row.parts ?? []) {
-    if (!part.job || Date.now() - part.at <= STALL_MS) continue;
+    // Only an active network upload can hang on a dead socket; do not abort on-device compression.
+    if (!part.job || part.state !== 'uploading' || Date.now() - part.at <= STALL_MS) continue;
     halt(part, false);
     changed('upload', row);   // without a network the pump starts nothing, and the square would stay "uploading"
   }
@@ -327,25 +328,49 @@ function pump() {
   }
 }
 
-// The job of a part: the picture is prepared first (upload.js prepareChatImage: a copy under 50 MP, or a WebP for a
-// HEIC), then the file goes to the server. A prepared copy replaces the file in the row and goes to disk, so a resume
-// after a stall or a reload sends the bytes the server holds, and the bar divides by the right size. A copy made
-// while the server holds bytes of the original starts from zero: the two do not match.
+// The job of a part: media is prepared first (upload.js prepareChatMedia: intake validation, > 50 MP
+// downscale, HEIC conversion, and on-device compression on slow connections), then uploaded over TUS.
+// A prepared copy replaces the file in the row and goes to disk, so a resume after a stall or reload
+// sends the exact bytes the server holds. Never re-compress a part that already has a server upload URL.
 function start(row, part) {
   const i = row.parts.indexOf(part);
   let inner = null, over = false;
-  const job = { abort: discard => { over = true; inner?.abort(discard); } };
+  const prepAbort = new AbortController();
+  const job = { abort: discard => { over = true; prepAbort.abort(); inner?.abort(discard); } };
   job.promise = (async () => {
     const file = row.files[i];
-    const prep = await upload.prepareChatImage(file);
-    if (over) return { aborted: true };
-    if (prep.error) return { error: `"${file.name}" — ${prep.error}` };
+    const prep = await upload.prepareChatMedia(file, {
+      allowSlowCompress: !part.url && !part.prepared && !row.voice,
+      isVoice: !!row.voice,
+      signal: prepAbort.signal,
+      onPhase: phase => {
+        if (over || phase !== 'compressing') return;
+        part.state = 'preparing';
+        part.prepProgress = 0;
+        part.at = Date.now();
+        changed('upload', row);
+      },
+      onProgress: progress => {
+        if (over) return;
+        part.prepProgress = progress;
+        part.at = Date.now();
+        changed('upload', row);
+      },
+    });
+    if (over || prep.aborted) return { aborted: true };
+    if (prep.error) return { error: `"${file.name}" - ${prep.error}` };
+    part.prepared = true;
+    part.prepProgress = 0;
     if (prep.file !== file) {
       row.files[i] = prep.file;
       if (part.url) { part.url = null; part.sent = 0; }
       await outbox.save(row);
+      await saveParts(row);
       if (over) return { aborted: true };
     }
+    part.state = 'uploading';
+    part.at = Date.now();
+    changed('upload', row);
     inner = upload.uploadFile(row.files[i], '/api/tus', {
       metadata: row.voice ? { kind: 'voice' } : {},   // the server transcodes a voice recording instead of sorting it by extension
       url: part.url,

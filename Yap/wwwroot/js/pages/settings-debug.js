@@ -5,11 +5,54 @@ import { build } from '../update.js';
 import { projectName } from '../store.js';
 import { clone, el, replace } from '../render/dom.js';
 import { size } from '../ui/gif-library.js';
+import { debugSnapshot, measureForUpload, setMode } from '../network.js';
+import { canCompressVideo, canEncodeWebp } from '../media-compress.js';
 
 export function mountDebugInfo(page) {
   const $ = sel => page.querySelector(sel);
-  $('.debug-info').addEventListener('toggle', e => { if (e.target.open) { cacheReport(); emojiTimings(); } }, { once: true });
+  $('.debug-info').addEventListener('toggle', e => { if (e.target.open) { cacheReport(); uploadSpeedReport(); emojiTimings(); } }, { once: true });
   $('.emoji-timing-copy').addEventListener('click', copyEmojiTimings);
+  const modeSelect = $('.upload-speed-mode');
+  const testButton = $('.upload-speed-test');
+  modeSelect?.addEventListener('change', () => { setMode(modeSelect.value); uploadSpeedReport(); });
+  testButton?.addEventListener('click', async () => {
+    testButton.disabled = true;
+    testButton.textContent = 'Measuring...';
+    try { await measureForUpload({ force: true }); }
+    finally {
+      testButton.disabled = false;
+      testButton.textContent = 'Measure upload speed';
+      uploadSpeedReport();
+    }
+  });
+
+  // ---- upload speed and compression status ----
+
+  async function uploadSpeedReport() {
+    const summary = $('.upload-speed-summary');
+    if (!summary) return;
+    const snap = debugSnapshot();
+    if (modeSelect) modeSelect.value = snap.mode;
+    const webpOk = await canEncodeWebp();
+    const est = snap.estimate;
+    const eff = snap.effective;
+    const fmtMbps = bps => `${((bps * 8) / 1_000_000).toFixed(2)} Mbps`;
+    const age = est ? `${Math.max(0, Math.round((Date.now() - est.measuredAt) / 1000))} s ago` : '';
+    const speedText = est
+      ? `${est.bps != null ? fmtMbps(est.bps) : 'hint'} (${est.tier}, ${est.source}, ${age})`
+      : 'Not measured yet';
+    const activeText = eff ? `${eff.tier} (${eff.source})` : 'Auto (measures on large upload)';
+    const rows = [
+      ['Measured upload', speedText],
+      ['Active decision', activeText],
+      ['Heartbeat RTT', ms(snap.rttMs)],
+      ['Video compression', canCompressVideo() ? 'WebCodecs ready' : 'Unavailable (uploads original)'],
+      ['Photo format (slow)', webpOk ? 'WebP + EXIF' : 'JPEG + EXIF (Safari fallback)'],
+    ];
+    replace(summary, rows.map(([label, value]) => el('div', { class: 'notification-row' },
+      el('span', { class: 'notification-label' }, label),
+      el('span', { class: 'notification-value' }, value))));
+  }
 
   // ---- the caches ----
 
