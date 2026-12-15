@@ -16,7 +16,7 @@ that the files share. The last section is the record of how these files came out
 | `css/pickers.css` | The picker with tabs, the emoji picker, the GIF picker | `js/ui/emoji-picker.js`, `js/ui/gif-picker.js`, `js/ui/composer.js` |
 | `css/timeline.css` | The gallery viewer, the message list with its loading row and top note, the pills over the list, the Show more button | `js/ui/timeline.js`, `js/ui/gallery.js` |
 | `css/composer.css` | The input box: the typing strip, the reply bar, the pill, the host of the pickers, the tray, the voice recorder | `js/ui/composer.js` |
-| `css/message.css` | One message row: the pending and failed states, the header, the text, the media, the link card, the label of a message link, the players, the reactions, the action bar, the editor, the menus and dialogs of a row | `js/ui/message.js`, `js/message-links.js`, `js/ui/video.js`, `js/ui/voice.js`, `js/ui/confirm.js` |
+| `css/message.css` | One message row: the pending and failed states, the header, the text, the media, the link card, the label of a message link, the players, the reactions, the action bar, the editor, the menus and dialogs of a row | `js/ui/message.js`, `js/ui/forward.js`, `js/message-links.js`, `js/ui/video.js`, `js/ui/voice.js`, `js/ui/confirm.js` |
 | `css/signin.css` | The login, invite and verify pages | `js/pages/login.js`, `invite.js`, `verify.js` |
 | `css/pages.css` | The rules that two or more pages share (the page shell, the form block, the toggle switch, the danger items, the upload button), the GIF library, the not-found page | `js/ui/gif-library.js`, the page modules |
 | `css/admin.css` | The Admin page | `js/pages/admin.js` |
@@ -91,17 +91,17 @@ These are all the `z-index` values of the client. A value ranks an element only 
 | -1 | The theme scene and its scrim behind the frame; the pattern behind the rows of a conversation | `frame.css`, `app.css` |
 | 1, 2 | Order inside one component: a sticky heading or search box in a picker, the header row of an Admin table, the reply line and the avatar of a row, `.messages-flow` | `pickers.css`, `admin.css`, `message.css`, `app.css` |
 | 5 | The pills over the message list | `timeline.css` |
-| 6 | The reason bubble on a row | `message.css` |
 | 20 | The bubble of the connection dot | `frame.css` |
 | 98, 99 | The backdrop of the sidebar and the sidebar, when the sidebar slides over the conversation | `frame.css` |
 | 100 | The action bar of a row | `message.css` |
+| 101 | The reason or confirmation bubble on a row (inside `.messages-flow`) | `message.css` |
 | 150 | The search screen at 768 px or less: over the sidebar, under the profile card and the menus | `search.css` |
 | 199, 200 | The backdrop of the profile card and the card | `frame.css` |
 | 300 | The push prompt | `frame.css` |
 | 999 | The backdrops of the menus, the pickers and the pins panel | `frame.css`, `composer.css`, `message.css` |
 | 1000 | The menus, the pickers and the pins panel. The input box and Send are also here, above the backdrop of an open picker, so the person can type and send. | `frame.css`, `composer.css`, `message.css`, `pickers.css` |
 | 1001 | The gallery viewer. It opens from a pin, so it is above the pins panel. | `timeline.css` |
-| 1100 | The dialogs: the delete question of a row, and every dialog of `js/ui/confirm.js` | `message.css` |
+| 1100 | The dialogs: the delete and forward dialogs of a row, and every dialog of `js/ui/confirm.js` | `message.css` |
 | 1200 | The explanation bubble of the Admin page | `admin.css` |
 | 10000 | The start-failure screen and the warning dialog of a GIF upload | `app.css`, `composer.css` |
 

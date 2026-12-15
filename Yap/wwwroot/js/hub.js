@@ -38,7 +38,7 @@ function build() {
       negotiate ? {} : { skipNegotiation: true, transport: signalR.HttpTransportType.WebSockets })
     .configureLogging(signalR.LogLevel.Warning)
     .build();
-  c.on('message', m => { store.changed('incoming', m); store.addMessage(m); });   // 'incoming' feeds the sound (NT-13); the title reads the unread counts (notify.js)
+  c.on('message', m => { if (!m.kind) store.touchDm(m.channelId, m.timestamp); store.changed('incoming', m); store.addMessage(m); });   // 'incoming' feeds the sound (NT-13); the title reads the unread counts (notify.js)
   c.on('messageEdited', m => store.replaceMessage(m));
   c.on('messageDeleted', (channelId, id) => store.removeMessage(channelId, id));
   c.on('reactions', (id, reactions) => store.setReactions(id, reactions));

@@ -14,7 +14,7 @@
 // may never report (the phone's Wi-Fi went away mid-upload): a wake-up gives up an upload with no progress for a
 // few seconds, and the file goes on from the bytes the server has (OF-10).
 
-import { state, changed, setPending, addMessage, on, hasMedia } from './store.js';
+import { state, changed, setPending, addMessage, touchDm, on, hasMedia } from './store.js';
 import { api, ApiError, away } from './api.js';
 import * as hub from './hub.js';
 import * as outbox from './offline/outbox.js';
@@ -68,7 +68,7 @@ function quoteOf(id) {
 // One GIF of a pending row: the fields the row renderer draws, plus what the server needs to resolve the
 // GIF (an entry of the library, or a provider item and the search text that becomes its tag, PK-20).
 function gifEntry(pick) {
-  return { entryId: pick.entryId ?? null, src: pick.preview ?? null, isImage: pick.isImage ?? true, width: pick.width ?? 0, height: pick.height ?? 0, uploader: null,
+  return { entryId: pick.entryId ?? null, src: pick.preview ?? pick.src ?? null, isImage: pick.isImage ?? true, width: pick.width ?? 0, height: pick.height ?? 0, uploader: pick.uploader ?? null,
            provider: pick.provider ?? null, searchText: pick.searchText ?? null };
 }
 const gifRequest = g => g.entryId ? { entryId: g.entryId, searchText: g.searchText } : { provider: g.provider, searchText: g.searchText };
@@ -144,15 +144,19 @@ function halt(part, discard) {
 function stop(row, discard) { for (const part of row.parts ?? []) if (part.job) halt(part, discard); }
 
 // A pending row has the shape of a message plus pending, failed, files and parts, so the row renderer draws
-// both. `files` are the picked Blobs (OF-08). A voice message is the one file plus `voice` { durationMs, peaks };
+// both. `files` are the picked Blobs (OF-08). A forwarded row carries existing image, video, GIF or voice
+// data with no files to upload. A recorded voice message has one file plus `voice` { durationMs, peaks };
 // its `src` is the Blob's URL while the row is pending (IB-70).
-function newRow({ channelId = null, partner = null, text = '', replyToId = null, files = [], gif = null, voice = null }) {
+function newRow({ channelId = null, partner = null, text = '', replyToId = null, files = [], gif = null, images = [], videos = [], gifs = [], voice = null }) {
+  const gifList = gifs.length ? gifs.map(gifEntry) : gif ? [gifEntry(gif)] : [];
   return {
     id: crypto.randomUUID(), clientId: crypto.randomUUID(), channelId, partner,
     username: state.user.username, text, timestamp: new Date().toISOString(), edited: false,
     replyTo: replyToId ? quoteOf(replyToId) : null, replyToId,
     files, parts: files.length ? partsOf(files) : null,
-    images: [], videos: [], gifs: gif ? [gifEntry(gif)] : [], voice: voice ? { ...voice, url: null, src: URL.createObjectURL(files[0]) } : null, reactions: [], previews: [],
+    images: images.map(i => ({ ...i })), videos: videos.map(v => ({ ...v })), gifs: gifList,
+    voice: voice ? { ...voice, url: voice.url ?? null, src: voice.url ?? URL.createObjectURL(files[0]) } : null,
+    reactions: [], previews: [],
     pending: true, failed: null, queuedAt: Date.now(), savedOnDisk: null,
   };
 }
@@ -221,10 +225,12 @@ function fail(row, reason) {
   publish(row);
 }
 
-// What the POST carries of a row's media: what the row has already (a GIF from the picker, and the files a build
-// before the parts had uploaded) and then the results of its files, in the order of the pick.
+// What the POST carries of a row's media: existing media on the row (a GIF from the picker, forwarded media
+// objects, or plain URLs from an earlier build) and then the results of its uploaded files, in pick order.
 function mediaOf(row) {
-  const images = [...row.images], videos = [...row.videos], gifs = row.gifs.map(gifRequest);
+  const images = (row.images ?? []).map(i => typeof i === 'string' ? i : i.original);
+  const videos = (row.videos ?? []).map(v => typeof v === 'string' ? v : v.src);
+  const gifs = row.gifs.map(gifRequest);
   let voice = row.voice?.url ? row.voice : null;
   for (const { info } of row.parts ?? []) {
     if (!info) continue;
@@ -283,6 +289,7 @@ async function post() {
         if (row.parts?.some(p => p.error)) keepRefused(row);
         outbox.announce();
         addMessage(message);                 // the POST answer and the hub event are the same confirmation
+        touchDm(message.channelId, message.timestamp);
         forget(row);
         if (row.tappedAt) hub.report('send', performance.now() - row.tappedAt);   // AD-26: tap to own row rendered; a tap of this tab only
         publish();
@@ -401,7 +408,7 @@ function ready() {
     const next = rows.map((r, i) => {
       const live = mine.get(r.clientId);
       if (live?.parts?.some(p => p.job)) { live.savedOnDisk = true; return live; }   // mid-upload here: the disk copy is older
-      return { ...r, edited: false, gifs: r.gifs ?? [], reactions: [], previews: [], pending: true, savedOnDisk: true,
+      return { ...r, edited: false, images: r.images ?? [], videos: r.videos ?? [], gifs: r.gifs ?? [], reactions: [], previews: [], pending: true, savedOnDisk: true,
         tappedAt: live?.tappedAt, thumbs: live?.thumbs,
         // A row of a build before the parts has only the files that were not done, and no record: they all wait.
         parts: r.files?.length ? partsOf(r.files, saved[i]) : null,

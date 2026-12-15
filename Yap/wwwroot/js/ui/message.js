@@ -21,6 +21,7 @@ import { video, gifLoop } from './video.js';
 import { recordEditedEmojis } from '../recent-emoji.js';
 import { linkOf, decorate } from '../message-links.js';
 import { thumbHashUrl, markLoaded, isLoaded, queueMediumUpgrade } from '../render/thumbhash.js';
+import { canForward, openForward } from './forward.js';
 
 const MAX_TEXT = 4000;   // MR-11
 
@@ -407,7 +408,7 @@ export function redrawQuickReactions() {
 function renderActions(rowNode, m) {
   const bar = rowNode.querySelector('.message-actions');
   const quick = bar.querySelector('.quick-reactions');
-  if (m.pending) { quick.remove(); bar.querySelector('.action-divider').remove(); bar.querySelector('.action-picker').remove(); bar.querySelector('.action-reply').remove(); }
+  if (m.pending) { quick.remove(); bar.querySelector('.action-divider').remove(); bar.querySelector('.action-picker').remove(); bar.querySelector('.action-reply').remove(); bar.querySelector('.action-forward').remove(); }
   else {
     quickFillers.set(rowNode, () => {
       quick.replaceChildren();
@@ -421,6 +422,9 @@ function renderActions(rowNode, m) {
     });
     bar.querySelector('.action-picker').addEventListener('click', e => openReactionPicker(rowNode, m, e.currentTarget));
     bar.querySelector('.action-reply').addEventListener('click', () => document.dispatchEvent(new CustomEvent('yap:reply', { detail: m })));   // IB-49
+    const forward = bar.querySelector('.action-forward');
+    if (canForward(m)) forward.addEventListener('click', () => openForward(live(rowNode), m, { onForwarded: hideTouched }));
+    else forward.remove();
   }
   const firstGif = m.gifs[0];
   const star = bar.querySelector('.action-gif-fav');
@@ -447,8 +451,11 @@ function openReactionPicker(rowNode, m, anchor) {
 function openMore(rowNode, m, anchor, event) {
   const layer = clone('t-more-menu');
   const menu = layer.querySelector('.more-menu');
+  const forward = layer.querySelector('[data-action="forward"]');
   const copy = layer.querySelector('[data-action="copy"]'), del = layer.querySelector('[data-action="delete"]'), remove = layer.querySelector('[data-action="remove"]');
   const pin = layer.querySelector('[data-action="pin"]');
+  if (!canForward(m)) forward.remove();
+  else forward.addEventListener('click', () => { close(); openForward(live(rowNode), m, { onForwarded: hideTouched }); });
   if (m.pending || !mayPin()) pin.remove();
   else {   // MR-77
     const pinned = isPinned(m.id);

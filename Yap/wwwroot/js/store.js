@@ -406,6 +406,15 @@ export function addDm(dm) {
   changed('dms');
 }
 
+// Update lastMessageAt for an existing direct message so recent lists stay current.
+export function touchDm(channelId, timestamp) {
+  if (!channelId || !timestamp) return;
+  const dm = dmByChannel(channelId);
+  if (!dm || (dm.lastMessageAt ?? '') >= timestamp) return;
+  state.dms = state.dms.map(d => d.channelId === channelId ? { ...d, lastMessageAt: timestamp } : d);
+  changed('dms');
+}
+
 // `me` carries only what changed: account fields, or { mutes }, or { emoji } (bootstrap-and-events.md, rules).
 export function mergeMe(partial) {
   const { mutes, emoji, ...account } = partial;
