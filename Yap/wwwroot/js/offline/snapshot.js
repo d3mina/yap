@@ -34,6 +34,7 @@ export async function loadDrafts() { return (await db.get(db.STORES.kv, 'drafts'
 // WebKit decodes a data URL again for each <img> that carries it, at each rebuild of the rows (offline-design-notes.md,
 // "Reading"). A row's image carries its network URL, and the worker's cache answers it a frame or two after the text.
 async function saveTail(key, conversation) {
+  if (prefetchedTail?.key === key) prefetchedTail = null;
   const messages = conversation.messages.slice(-50);
   // Older messages exist when the server said so, and also when the cut above left some out. This value can outlive
   // the server's: at the next open the stored rows show first, and setOpen (store.js) keeps their hasMore when the
@@ -43,12 +44,24 @@ async function saveTail(key, conversation) {
   await db.put(db.STORES.snapshots, { channelId: conversation.channelId, partner: conversation.partner ?? null, messages, hasMore, restricted: conversation.restricted, typists: [], pins: conversation.pins ?? [], at: Date.now() }, tail(key));
 }
 
+let prefetchedTail = null;   // { key, promise } for one early boot read (C1-52)
+
+export function prefetchTail(key) {
+  if (!key) return;
+  prefetchedTail = { key, promise: db.get(db.STORES.snapshots, tail(key)).then(row => row ?? null) };
+}
+
 export async function loadTail(key) {
+  // Consume or discard the boot prefetch on the first open so a mismatched route never leaves a stale tail in memory.
+  const hit = prefetchedTail?.key === key ? prefetchedTail.promise : null;
+  prefetchedTail = null;
+  if (hit) return hit;
   const row = await db.get(db.STORES.snapshots, tail(key));
   return row ?? null;
 }
 
 export async function clearAll() {
+  prefetchedTail = null;
   await db.clear(db.STORES.snapshots);
   await db.clear(db.STORES.outbox);
   await db.clear(db.STORES.kv);

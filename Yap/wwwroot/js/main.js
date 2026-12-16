@@ -3,7 +3,7 @@
 // mounted frame (SH-01). The rule IDs in the comments of the client, such as SH-01, are defined in docs/spec; the
 // prefix table is in docs/spec/README.md.
 
-import { state, on, applyBootstrap, applyAnonymous } from './store.js';
+import { state, on, applyBootstrap, applyAnonymous, lobby } from './store.js';
 import { registerWorker, isBehindServer, isReloading, isNewWorkerReady, reloadForNewBuild } from './update.js';
 import { api, onSignedOut } from './api.js';
 import * as hub from './hub.js';
@@ -18,7 +18,7 @@ import './sender.js';   // the outbox listens to the hub
 import './notify.js';   // the sound, the title and the badge listen to the store
 import { syncScene } from './scene.js';
 import * as snapshot from './offline/snapshot.js';
-import { restorePendingEmojis } from './recent-emoji.js';
+import { prefetchPendingEmojis, restorePendingEmojis } from './recent-emoji.js';
 
 performance.mark('scripts');   // the boot report's second phase (AD-41): every static module above has loaded and run when this line runs
 // The browser keeps the timing of 250 loaded files by default, and the shell alone is sixty: the Settings debug card
@@ -163,7 +163,16 @@ function showPageError(root, route) {
 // bootstrap request, not two. Without a stored copy (a first load, or after a sign-out) the fetch comes first: the
 // page has nothing to paint with, and the answer decides between the frame and the login page.
 async function start() {
-  let doc = await snapshot.loadBootstrap();
+  // Start independent IndexedDB reads and chat module evaluation in parallel before the first await (C1-52).
+  const peek = router.peekRoute();
+  const bootstrapRead = snapshot.loadBootstrap();
+  const draftsRead = snapshot.loadDrafts();
+  const pendingEmojiRead = prefetchPendingEmojis();
+  if (peek.page === 'chat') pages.chat().catch(() => {});
+  const earlyTailKey = peek.page === 'chat' ? (peek.dmUser ? `dm:${peek.dmUser}` : peek.roomId ?? null) : null;
+  if (earlyTailKey) snapshot.prefetchTail(earlyTailKey);
+
+  let doc = await bootstrapRead;
   // The stored copy's build stamp is the server's build at this device's last connection, not the server's build
   // now. Only the server's answer may say that a new build exists (update.js, SH-20). After a deploy, a start
   // through '/' gets the new page from the server while the stored copy still names the old build: with the stamp
@@ -177,13 +186,16 @@ async function start() {
   }
   if (doc?.user) {
     applyBootstrap(doc);
+    // Lobby id comes from doc.rooms; start its tail read now so it overlaps with drafts and frame mount.
+    if (!earlyTailKey && peek.page === 'chat' && peek.lobby) snapshot.prefetchTail(lobby()?.id);
     hub.connect();
     // Wait until the first sync finishes so worker install fetches do not delay bootstrap or openRoom.
     hub.firstSync().then(registerWorker);
     // Written without a store function, the one such write in the client: no page is mounted yet, and changed('drafts')
-    // would only make snapshot.js store the same drafts again. Only with an account: without one the device is being
-    // emptied (clearAll below, which nothing awaits), and a read at that moment brought a leftover draft into the page.
-    [, state.drafts] = await Promise.all([restorePendingEmojis(), snapshot.loadDrafts()]);
+    // would only make snapshot.js store the same drafts again. Guard with state.user in case hub.connect() signed out
+    // while the reads ran.
+    const [, drafts] = await Promise.all([restorePendingEmojis(pendingEmojiRead), draftsRead]);
+    if (state.user) state.drafts = drafts;
   } else {
     if (doc) applyAnonymous(doc);                            // the login texts, without an account
     snapshot.clearAll();                                     // nothing of a previous account stays for the next one (GEN-05)
