@@ -1,0 +1,19 @@
+Change: Smooth slow-link app updates with background worker install, per-file asset hashes, trimmed startup preloads, lazy upload library loading, and accurate Admin Diagnostics load telemetry.
+Preconditions: Signed-in admin user on a desktop or mobile browser with a throttled slow network connection and an active service worker from build A.
+User Flow:
+1. Open the lobby on a cold browser profile and observe initial chat load, then reload for a warm load.
+2. Deploy build B with one edited JS or CSS file while the build A tab stays open.
+3. Wait for the update notice strip to appear, then click Reload.
+4. Open Admin -> Diagnostics -> Load time and inspect the rows for cold, warm, and updated loads.
+5. Open a conversation and upload an image file for the first time in a fresh tab.
+Expected Result:
+- On a cold load, non-chat pages (Admin, Settings) and the resumable upload library do not download during startup, and the service worker installs after chat loads.
+- During deploy A to B, the new build downloads in the background without repeating the update banner, downloads only the new shell HTML and changed files, and clicking Reload switches to build B from local cache in under 100 ms with no duplicate worker install.
+- Admin Diagnostics Load time shows matching build and worker stamps, a non-blank HTTP protocol, and accurate Cached / files and wire KB counts even when a page loads under an older worker.
+- The first image upload loads the upload library on demand and posts the image normally.
+Edge Cases:
+- Reloading from a hash URL such as /settings#notification-settings keeps the hash after upgrading.
+- Clicking Reload while offline without the new build cached shows "Needs a connection" briefly, restores Reload, and keeps the open chat visible.
+- When a browser fails to update its service worker (stuck worker), clicking Reload falls back to a server fetch and lands on the new build at the original route.
+- Clicking Settings -> App Version -> Reload during a slow install keeps the notice strip locked on "Getting the new version…" even if the connection reconnects mid-wait.
+Bug Repro: On a slow link before this fix, clicking Reload started downloading all ~79 versioned shell files (~500 KB), exceeded the 15-second timeout, reloaded "/" under the old worker, downloaded the whole app a second time, reset the update banner on reconnect, registered a second worker under a new query URL, and falsely counted 67 downloaded JS/CSS files as cached (0 KB) with a blank HTTP protocol in Admin Diagnostics.

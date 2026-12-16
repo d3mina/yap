@@ -6,7 +6,7 @@
 //
 // The parts, by the name that changed() fires and on() listens to, and the detail each one carries:
 //   connection      state.connection, connectionFailed and updateAvailable. setUpdateAvailable announces a new
-//                   build on this part, and sender.js listens for it.
+//                   build on this part.
 //   user, config, texts, rooms, dms, unread, mutes, emoji, favoriteGifIds, emojiImages
 //                   the bootstrap field of the same name, and the hub messages that change it
 //   users           state.users; { removed: username } when an account is deleted (removeUser)
@@ -93,8 +93,17 @@ export function applyAnonymous(doc) {
   for (const part of ['texts', 'config']) changed(part);
 }
 
-export function setUpdateAvailable() { state.updateAvailable = true; changed('connection'); }   // the dot turns red (SH-17)
-export function clearUpdateAvailable() { state.updateAvailable = false; changed('connection'); }   // the server's own answer named this page's build after all
+// Make updateAvailable transitions idempotent so reconnects do not re-emit 'connection'.
+export function setUpdateAvailable() {
+  if (state.updateAvailable) return;
+  state.updateAvailable = true;
+  changed('connection');
+}   // the dot turns red (SH-17)
+export function clearUpdateAvailable() {
+  if (!state.updateAvailable) return;
+  state.updateAvailable = false;
+  changed('connection');
+}   // the server's own answer named this page's build after all
 
 export function setConnection(value) {
   if (state.connection === value) return;

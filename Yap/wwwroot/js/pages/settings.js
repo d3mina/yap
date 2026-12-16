@@ -476,7 +476,12 @@ export function mount(root, route) {
   };
   drawVersion();
   offs.push(on('config', drawVersion));
-  $('.version-reload').addEventListener('click', () => { $('.version-reload').disabled = true; reloadForNewBuild(); });
+  const reloadBtn = $('.version-reload');
+  reloadBtn.addEventListener('click', async () => {
+    reloadBtn.disabled = true;
+    const started = await reloadForNewBuild({ forceServer: true });
+    if (!started) reloadBtn.disabled = false;
+  });
 
   // ---- DEBUG INFO (ST-25) ----
   mountDebugInfo(page);   // the caches and the emoji timings of this page load (settings-debug.js)

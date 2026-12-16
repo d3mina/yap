@@ -4,6 +4,7 @@
 
 import { api } from './api.js';
 import { state, projectName } from './store.js';
+import { registerWorker } from './update.js';
 
 const DISMISSALS = 'yap.pushPromptDismissals';
 
@@ -82,6 +83,8 @@ export async function subscribe() {
   const bytes = keyBytes(key);
   let subscription;
   try {
+    // Start registration now if the user enables push before hub.firstSync() finishes.
+    registerWorker();
     const registration = await navigator.serviceWorker.ready;
     subscription = await registration.pushManager.getSubscription();
     if (subscription && !sameKey(subscription, bytes)) { await subscription.unsubscribe().catch(() => {}); subscription = null; }   // a rotated server key

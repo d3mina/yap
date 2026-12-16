@@ -4,7 +4,7 @@
 // prefix table is in docs/spec/README.md.
 
 import { state, on, applyBootstrap, applyAnonymous } from './store.js';
-import { build, reloadForNewBuild } from './update.js';
+import { registerWorker, isBehindServer, isReloading, isNewWorkerReady, reloadForNewBuild } from './update.js';
 import { api, onSignedOut } from './api.js';
 import * as hub from './hub.js';
 import * as router from './router.js';
@@ -59,14 +59,18 @@ let standalone = false;   // the current page is outside the frame
 // load that still ends on an older page (a cache between the device and the server): without it that page would
 // reload in a loop, which is worse than a mixed build.
 const loadedPages = new Set();
+let routeSeq = 0;
 function needsFreshLoad(page) {
-  if (!state.updateAvailable || loadedPages.has(page)) return false;
+  // Check isBehindServer() as well as updateAvailable so unopened pages do not mix builds during prepareUpdate().
+  if (!(state.updateAvailable || isBehindServer()) || loadedPages.has(page)) return null;
+  // While offline, skip the fresh load unless the new service worker is active.
+  if (!navigator.onLine && !isNewWorkerReady()) return null;
   const stamp = state.config?.buildStamp ?? '';
   try {
-    if (sessionStorage.getItem('yap.freshLoadFor') === stamp) return false;
+    if (sessionStorage.getItem('yap.freshLoadFor') === stamp) return null;
     sessionStorage.setItem('yap.freshLoadFor', stamp);
-  } catch { return false; }   // no storage, no loop breaker: the mix is the lesser risk
-  return true;
+  } catch { return null; }   // no storage, no loop breaker: the mix is the lesser risk
+  return stamp;
 }
 
 // A 401 or the server's signedOut: the cookie died while this device was signed in, so the login page says so (AU-21).
@@ -91,15 +95,16 @@ on('emojiImages', () => text.useImages(state.emojiImages));   // registered befo
 
 // The new-version strip and the fresh load of a new build live in update.js (SH-20, OF-18).
 
-// The service worker: the shell offline, the emoji and media caches, push. A new build registers a new worker.
+// Keep the notification tap listener ready at boot so startup taps still route (NT-28).
+// Service worker registration runs after boot finishes so install fetches do not delay bootstrap.
 if ('serviceWorker' in navigator) {
-  navigator.serviceWorker.register(`/service-worker.js?v=${encodeURIComponent(build ?? '')}`).catch(() => {});
   navigator.serviceWorker.addEventListener('message', e => {
     if (e.data?.type === 'NOTIFICATION_CLICK' && typeof e.data.url === 'string') router.navigate(e.data.url);   // NT-28
   });
 }
 
 router.onRoute(async route => {
+  const seq = ++routeSeq;
   overlays.closeAll();
   if (!state.user && !anonymous.has(route.page)) {
     if (route.page !== 'not-found') session.rememberReturnTo(route.path);   // the link opens after the sign-in (SH-42)
@@ -107,6 +112,18 @@ router.onRoute(async route => {
     return;
   }
   if (state.user && anonymousOnly.has(route.page)) { router.navigate('/', { replace: true }); return; }
+
+  // Keep the active page mounted during a reload wait, and block new route loads.
+  if (isReloading()) return;
+  const loader = pages[route.page];
+  const freshStamp = loader ? needsFreshLoad(route.page) : null;
+  if (freshStamp !== null) {
+    const started = await reloadForNewBuild();
+    if (started) return;
+    // Offline without an active new worker: clear the loop breaker and continue mounting the requested page.
+    try { if (sessionStorage.getItem('yap.freshLoadFor') === freshStamp) sessionStorage.removeItem('yap.freshLoadFor'); } catch { /* private mode */ }
+    if (seq !== routeSeq || isReloading()) return;
+  }
 
   unmountPage(); unmountPage = () => {};
   let root;
@@ -118,15 +135,14 @@ router.onRoute(async route => {
     standalone = true;
     root = app;
   }
-  const loader = pages[route.page];
   if (!loader) {
     frame.setTitle('page', { text: 'Not Found' });
     root.replaceChildren(clone('t-not-found'));
     document.title = 'Not Found';
     return;
   }
-  if (needsFreshLoad(route.page)) { reloadForNewBuild(); return; }
   const page = await loader();
+  if (seq !== routeSeq || isReloading()) return;
   loadedPages.add(route.page);
   performance.mark('page-mount');   // the chat page counts the app start only when it is the first page (AD-26)
   try { unmountPage = page.mount(root, route) ?? (() => {}); }
@@ -162,6 +178,8 @@ async function start() {
   if (doc?.user) {
     applyBootstrap(doc);
     hub.connect();
+    // Wait until the first sync finishes so worker install fetches do not delay bootstrap or openRoom.
+    hub.firstSync().then(registerWorker);
     // Written without a store function, the one such write in the client: no page is mounted yet, and changed('drafts')
     // would only make snapshot.js store the same drafts again. Only with an account: without one the device is being
     // emptied (clearAll below, which nothing awaits), and a read at that moment brought a leftover draft into the page.
@@ -172,6 +190,7 @@ async function start() {
   }
   document.getElementById('start-loading')?.remove();   // the first page paints next: the spinner of a start with nothing stored goes (SH-51). Optional: an old page under a new script (SH-50) has no spinner
   router.start();
+  if (!doc?.user) registerWorker();
 }
 
 // The server's answer, or null when it cannot be had; start() has read the stored copy before it gets here.

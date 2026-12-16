@@ -27,7 +27,7 @@ Each file starts with a header that names its modules and templates. Inside a fi
 (`/* ==== Subject ==== */`) starts each subject, and the line under it names the modules and the templates.
 
 The server finds the files by itself (`Endpoints/ShellAssets.cs` scans `.`, `css` and `themes`), so the service
-worker caches a new file with no other change. A new file needs only its `<link>` in `index.html`.
+worker caches a new file with no other change. A new file needs only its `<link>` with `?v={{hash}}` in `index.html`.
 
 ## Where a rule goes
 

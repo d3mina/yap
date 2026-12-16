@@ -263,6 +263,7 @@ app.UseResponseCompression();
 // Exception: manifest.webmanifest is never served raw, see the skip below.
 var brandingPath = Path.Combine(app.Environment.ContentRootPath, "Data", "branding");
 Directory.CreateDirectory(brandingPath);
+var shellAssets = new ShellAssets(app.Environment.WebRootPath, brandingPath, Yap.BuildInfo.Time);
 var brandingProvider = new PhysicalFileProvider(brandingPath);
 var brandingContentTypes = new Microsoft.AspNetCore.StaticFiles.FileExtensionContentTypeProvider();
 app.Use(async (context, next) =>
@@ -360,11 +361,10 @@ app.UseStaticFiles(new StaticFileOptions
         ctx.Context.Response.Headers.CacheControl = "public, max-age=86400"
 });
 
-// A script or stylesheet URL with the build stamp (?v=, written by the import map and the page) never changes its
-// content: immutable, so the browser and a Cloudflare edge keep it for a year. A bare URL (an old page's late import)
-// revalidates on every load, as before, so it is never stale. The fonts are immutable by file name: a changed font
-// needs a new name, see the @font-face comment in app.css. Icons, images and the sound keep the default (an ETag);
-// the service worker answers them from its cache.
+// Validate ?v= against the file's content hash before sending immutable Cache-Control.
+// This blocks cache poisoning after a git revert when an older tab requests a retired hash.
+// Unmatched or bare JS and CSS requests revalidate with no-cache; fonts stay immutable by file name.
+// Bare PNG, SVG, WebP, and MP3 requests get a 1-day max-age, while matching ?v= hashes get immutable.
 app.UseStaticFiles(new StaticFileOptions
 {
     // Without the uploads folder, which is inside wwwroot by default. This handler has the full type map and sets no
@@ -374,10 +374,37 @@ app.UseStaticFiles(new StaticFileOptions
     OnPrepareResponse = ctx =>
     {
         var name = ctx.File.Name;
-        if (name.EndsWith(".js") || name.EndsWith(".css"))
-            ctx.Context.Response.Headers.CacheControl = ctx.Context.Request.Query.ContainsKey("v") ? "public, max-age=31536000, immutable" : "no-cache";
-        else if (name.EndsWith(".woff2"))
+        if (name.EndsWith(".woff2", StringComparison.OrdinalIgnoreCase))
+        {
             ctx.Context.Response.Headers.CacheControl = "public, max-age=31536000, immutable";
+            return;
+        }
+        var isScriptOrStyle = name.EndsWith(".js", StringComparison.OrdinalIgnoreCase)
+            || name.EndsWith(".css", StringComparison.OrdinalIgnoreCase);
+        var isMedia = name.EndsWith(".png", StringComparison.OrdinalIgnoreCase)
+            || name.EndsWith(".svg", StringComparison.OrdinalIgnoreCase)
+            || name.EndsWith(".webp", StringComparison.OrdinalIgnoreCase)
+            || name.EndsWith(".mp3", StringComparison.OrdinalIgnoreCase);
+        if (!isScriptOrStyle && !isMedia) return;
+
+        var version = ctx.Context.Request.Query["v"].ToString();
+        bool hashMatches;
+        if (version.Length == 0)
+        {
+            hashMatches = false;
+        }
+        else if (app.Environment.IsDevelopment())
+        {
+            try { hashMatches = ctx.File.PhysicalPath != null && string.Equals(ShellAssets.HashFile(ctx.File.PhysicalPath), version, StringComparison.Ordinal); }
+            catch (IOException) { hashMatches = false; }   // Editor save in flight: serve no-cache instead of HTTP 500.
+        }
+        else
+        {
+            hashMatches = shellAssets.MatchesHash(ctx.Context.Request.Path, version);
+        }
+        ctx.Context.Response.Headers.CacheControl = hashMatches
+            ? "public, max-age=31536000, immutable"
+            : isScriptOrStyle ? "no-cache" : "public, max-age=86400";
     }
 });
 
@@ -444,7 +471,7 @@ app.MapPushEndpoints();
 app.MapPwaEndpoints();
 app.MapAdminEndpoints();
 app.MapBeaconEndpoints();
-app.MapShell();   // last: the client routes, every one answering index.html
+app.MapShell(shellAssets, brandingPath);   // last: the client routes, every one answering index.html
 
 app.Run();
 
