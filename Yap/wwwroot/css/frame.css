@@ -1353,8 +1353,8 @@
     margin-top: 4px;
 }
 
-.pin-media .video-player {
-    max-height: 240px;
+.pin-media .video-container {
+    --video-max-h: 240px;
 }
 
 /* Two or more pictures: square cells that crop as the row's gallery does (MR-25). pins.js sets --cols from the

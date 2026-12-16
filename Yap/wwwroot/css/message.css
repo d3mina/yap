@@ -784,6 +784,8 @@
 .video-gallery {
     display: flex;
     flex-direction: column;
+    /* Align containers to the left so portrait videos keep a tight box instead of stretching to 400 px. */
+    align-items: flex-start;
     gap: 4px;
     margin-top: 0.25rem;
     max-width: 400px;
@@ -869,24 +871,36 @@
 }
 
 .video-container {
+    --video-max-h: 350px;
     position: relative;
+    width: fit-content;
+    max-width: 100%;
     border-radius: 8px;
     overflow: hidden;
     cursor: pointer;
+    /* .message-content uses white-space: pre-wrap for chat line breaks. Reset it here so HTML
+       line breaks in template t-video do not render as empty space above and below the video. */
+    white-space: normal;
+}
+
+/* Set the container width from the poster ratio before the poster loads (MR-27). The row stays steady
+   when the poster arrives, and portrait or square videos show no dark side bars. */
+.video-container.sized {
+    width: min(100%, calc(var(--w) * 1px), calc(var(--video-max-h) * var(--w) / var(--h)));
 }
 
 .video-player {
-    width: 100%;
+    width: auto;
+    max-width: 100%;
     height: auto;
-    max-height: 350px;
+    max-height: var(--video-max-h);
     display: block;
     object-fit: contain;
     background: var(--bg-sidebar);
 }
 
-/* The poster's shape before it loads (MR-27): with --w/--h the box is final at once. Without them the player is
-   300 x 150 until the poster arrives, and the row grows. */
-.video-player.sized {
+.video-container.sized .video-player {
+    width: 100%;
     aspect-ratio: var(--w) / var(--h);
 }
 

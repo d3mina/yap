@@ -1,0 +1,16 @@
+Change: Remove empty space above, below, and beside uploaded videos in chat and in the pinned messages panel.
+Preconditions: A signed-in user in a writable room with one portrait video (9:16), one landscape video (16:9), and one square video (1:1).
+User Flow:
+1. Upload and send the portrait, landscape, and square videos in the room on desktop (1280 px wide).
+2. Click the play overlay on the portrait video to start playback.
+3. Pin the portrait video message and open the Pinned Messages panel.
+4. Resize the viewport to a phone width (390 px) and inspect all three videos in the timeline.
+Expected Result:
+- Each video box matches the video frame with zero empty space above, below, left, or right.
+- The play icon sits at the vertical and horizontal center of each video frame.
+- On desktop, the portrait video box is about 197 x 350 px and aligns to the left. The landscape video is 400 px wide, and the square video is 350 x 350 px.
+- Clicking play shows the video controls with no box size jump.
+- In the Pinned Messages panel, the portrait video fits inside the 240 px height limit (about 135 x 240 px) with no side bars.
+- On a 390 px phone, the portrait video stays narrow with no side bars, while landscape and square videos fill the message width.
+Edge Cases: Legacy video messages have no stored poster dimensions. They still show no blank space above or below the video, and they fit the poster once it loads.
+Bug Repro: Before this fix, every uploaded video in chat showed 44 px of empty space above the frame and 66 px below it. The extra space moved the play icon below center, and portrait or square videos showed dark side bars inside a 400 px box.
