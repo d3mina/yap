@@ -1,0 +1,19 @@
+Change: Add anonymized clipboard export buttons to Admin Diagnostics tables (Sessions, Latency by user, Load time, Push audit, and Unread audit).
+Preconditions: An admin user is signed in. At least two users are active with connections, load reports, or DM unread/push audit rows.
+User Flow:
+1. Open `/admin#diagnostics` on desktop and phone viewports.
+2. Click `Copy anonymized` on the `Latency by user` card and read the clipboard text.
+3. Click `Copy anonymized` on the `Load time` card and read the clipboard text.
+4. Click `Copy anonymized` on the `Sessions`, `Push audit`, or `Unread audit` cards when those tables have rows.
+Expected Result:
+- Each non-empty Diagnostics table card shows a `Copy anonymized` button in its header. Empty tables hide the button.
+- Clicking `Copy anonymized` copies a Markdown table to the clipboard and changes the button label to `Copied` for two seconds.
+- Real usernames and IP addresses do not appear in the copied text.
+- Usernames become `User1`, `User2`, and so on, and IP addresses become `IP1`, `IP2`, and so on.
+- Repeated occurrences of the same username or IP inside one copied table receive the same label.
+- Each table copy starts its own `User1` / `IP1` numbering from scratch.
+Edge Cases:
+- Two users sharing the same IP address in `Latency by user` or `Sessions` receive the same `IP1` label.
+- DM channels (`DM: A ↔ B` in Sessions, `A ↔ B` and `msg from A` in Unread audit, `A → B` in Push audit) replace all embedded usernames consistently with the same table mapping, while room names like `#lobby` stay intact.
+- Hidden-tab loads include `(hidden)` in the `When` column and outdated builds include `(old)` in the `Build` column.
+- When clipboard access is blocked, a modal dialog opens with a pre-selected readonly textarea containing the anonymized Markdown table.
