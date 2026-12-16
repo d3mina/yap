@@ -293,29 +293,99 @@ export function report(name, ms) {
 // A hidden tab still measures (Navigation Timing is not throttled) and says so, so the admin can set it aside.
 let hiddenDuringLoad = document.visibilityState !== 'visible';
 document.addEventListener('visibilitychange', () => { if (document.visibilityState !== 'visible') hiddenDuringLoad = true; });
+
+// Read ?v= from scriptURL when an older worker does not answer LOAD_STATS.
+function workerStamp(sw) {
+  const url = sw?.scriptURL;
+  if (!url) return null;
+  try { return new URL(url).searchParams.get('v') || 'unstamped'; }
+  catch { return 'unstamped'; }
+}
+
+function queryWorker(sw, timeoutMs = 500) {
+  if (!sw) return Promise.resolve(null);
+  return new Promise(resolve => {
+    const ch = new MessageChannel();
+    let done = false;
+    const finish = value => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      ch.port1.onmessage = null;
+      ch.port1.close();
+      resolve(value);
+    };
+    const timer = setTimeout(() => finish(null), timeoutMs);
+    ch.port1.onmessage = e => finish(e.data && typeof e.data === 'object' ? e.data : null);
+    try { sw.postMessage({ type: 'LOAD_STATS' }, [ch.port2]); }
+    catch { finish(null); }
+  });
+}
+
+// Save the boot controller before main.js registers a newer worker. Query it now so a mid-boot
+// clients.claim() does not drop its build stamp or early network misses (AD-41).
+const bootController = navigator.serviceWorker?.controller ?? null;
+const earlySwStats = bootController ? queryWorker(bootController, 1500) : null;
+
+async function collectSwStats() {
+  if (!bootController) return null;
+  const early = await earlySwStats;
+  const current = navigator.serviceWorker?.controller ?? null;
+  if (current === bootController) {
+    // Skip a retry only for a legacy ?v= worker that already timed out at boot.
+    if (!early && workerStamp(bootController) !== 'unstamped') return null;
+    return (await queryWorker(bootController, 1000)) ?? early;
+  }
+  const late = current ? await queryWorker(current, 1000) : null;
+  if (!early && !late) return null;
+  return {
+    build: early?.build ?? workerStamp(bootController),
+    protocol: early?.protocol || late?.protocol || null,
+    fetches: [...(early?.fetches ?? []), ...(late?.fetches ?? [])],
+  };
+}
+
 export async function reportLoad() {
   await firstSettled;   // the server's bootstrap may land a moment after the rows: the report carries both
   const phase = name => { const [m] = performance.getEntriesByName(name, 'mark'); return m ? Math.round(m.startTime) : null; };
   const [nav] = performance.getEntriesByType('navigation');
   const files = performance.getEntriesByType('resource').filter(r => r.name.startsWith(location.origin));
   if (nav) files.push(nav);
+
+  // Read files before the worker query so every entry already has its SW fetch record.
+  const sw = await collectSwStats();
+  const swByUrl = new Map();
+  for (const f of sw?.fetches ?? []) {
+    if (typeof f?.url !== 'string' || !f.url.startsWith(location.origin)) continue;
+    const key = f.url.split('#')[0];
+    let list = swByUrl.get(key);
+    if (!list) swByUrl.set(key, list = []);
+    list.push(f);
+  }
+  let cached = 0, bytes = 0;
+  for (const r of files) {
+    const f = swByUrl.get(r.name.split('#')[0])?.shift();
+    if (f) {
+      if (f.transferSize === 0) cached++;
+      else bytes += f.transferSize ?? (r.transferSize || f.cl || r.encodedBodySize || 0);
+    } else {
+      if (r.transferSize === 0) cached++;
+      else bytes += r.transferSize || 0;
+    }
+  }
+
   send('reportLoad', {
     html: nav ? Math.round(nav.responseEnd) : null,
     scripts: phase('scripts'), bootstrap: phase('bootstrap'), paint: phase('paint'), socket: phase('socket'), rows: phase('rows'),
-    protocol: nav?.nextHopProtocol || null,
+    protocol: nav?.nextHopProtocol || sw?.protocol || files.find(r => r.nextHopProtocol)?.nextHopProtocol || null,
     requests: files.length,
-    cached: files.filter(r => r.transferSize === 0).length,
-    bytes: files.reduce((sum, r) => sum + (r.transferSize || 0), 0),
+    cached,
+    bytes: Math.round(bytes),
     hidden: hiddenDuringLoad,
     build: document.documentElement.dataset.build ?? null,   // the build this page runs: a device left behind after a deploy shows here
-    worker: workerStamp(),
+    worker: sw?.build ?? workerStamp(bootController),
   });
 }
-
-// The build that registered the controlling service worker (the ?v= of its address, main.js), or null when no worker
-// controls the page. It differs from the page's build when the worker stayed on an older registration: on 2026-10-30
-// an iPhone's installed app stayed on an old build and nothing on the server could show it (AD-41).
-const workerStamp = () => { const url = navigator.serviceWorker?.controller?.scriptURL; return url ? new URL(url).searchParams.get('v') || 'unstamped' : null; };
 
 const idleSeconds = () => Math.round((Date.now() - lastInputAt) / 1000);
 

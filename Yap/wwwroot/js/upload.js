@@ -324,18 +324,30 @@ async function info(uploadUrl, attempts = 30, tick = () => {}) {
   return { info: null, reached: lastReached };
 }
 
-// lib/tus.min.js loads async (index.html), so it can run after the first upload starts: the sender sends the outbox
-// at boot. Every upload waits here. Without the wait, `new tus.Upload` throws, the promise of uploadFile() never
-// settles, and its file holds one of the sender's upload slots for good. A failed load (no network and no cached
-// copy) rejects; a reload loads the script again.
+let tusLoading = null;
+
+// Load lib/tus.min.js on the first upload instead of at startup. Concurrent uploads share one pending load.
+// On failure, clear the cached promise and remove the script tag so a later online retry succeeds without reload.
 function tusReady() {
   if (window.tus) return Promise.resolve();
-  const script = document.getElementById('tus-script');
-  if ('failed' in script.dataset) return Promise.reject(new Error('The upload library did not load'));
-  return new Promise((resolve, reject) => {
-    script.addEventListener('load', resolve, { once: true });
-    script.addEventListener('error', () => reject(new Error('The upload library did not load')), { once: true });
+  if (tusLoading) return tusLoading;
+  const src = document.querySelector('meta[name="tus-src"]')?.content || 'lib/tus.min.js';
+  tusLoading = new Promise((resolve, reject) => {
+    const script = document.createElement('script');
+    script.src = src;
+    const fail = () => {
+      tusLoading = null;
+      script.remove();
+      reject(new Error('The upload library did not load'));
+    };
+    script.addEventListener('load', () => {
+      if (window.tus) { tusLoading = null; resolve(); }
+      else fail();
+    }, { once: true });
+    script.addEventListener('error', fail, { once: true });
+    document.head.append(script);
   });
+  return tusLoading;
 }
 
 // The reason for the person out of a refused request. The server's own refusal is the plain body (tus FailRequest),

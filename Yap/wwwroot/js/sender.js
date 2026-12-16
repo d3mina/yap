@@ -20,6 +20,7 @@ import * as hub from './hub.js';
 import * as outbox from './offline/outbox.js';
 import { keyOf } from './offline/snapshot.js';
 import * as upload from './upload.js';
+import { isBehindServer } from './update.js';
 
 const DAY = 86_400_000;
 const STALL_MS = 5000;   // no byte and no poll for this long when a wake-up comes: the socket is dead
@@ -428,13 +429,13 @@ function ready() {
 }
 
 // Another tab changed the outbox: this tab reads it again; the holder posts what is new.
-outbox.onChange(() => { if (state.updateAvailable) yieldLock(); loaded = null; ready().then(flush); });
+outbox.onChange(() => { if (state.updateAvailable || isBehindServer()) yieldLock(); loaded = null; ready().then(flush); });
 
 // The lock: one tab posts at a time (offline-design-notes.md, "Tabs"). The holder keeps it until it closes, with
 // one exception. A tab on an old build (the notice of SH-20 shows) does not know what a newer tab's row carries:
 // on 2026-10-18 an old sender uploaded a new composer's voice recording as a plain file, and the memo arrived as
-// a video. So an old tab leaves the line and joins it again at the back, at the notice and at every change of
-// the outbox: a current tab, if one waits, posts instead; with no other tab the old one gets the lock back at
+// a video. So an old tab leaves the line and joins it again at the back, when it falls behind and at every change
+// of the outbox: a current tab, if one waits, posts instead; with no other tab the old one gets the lock back at
 // once and keeps sending (OF-17).
 let release = null;
 function requestLock() {
@@ -456,7 +457,17 @@ function yieldLock() {
   requestLock();
 }
 if (navigator.locks) requestLock();
-on('connection', () => { if (state.updateAvailable) yieldLock(); });   // setUpdateAvailable announces on this event (SH-17)
+// Yield once when the server build differs from this page build so reconnects do not abort active uploads (OF-17).
+let yieldedForBehind = false;
+on('config', () => {
+  const behind = isBehindServer();
+  if (behind && !yieldedForBehind) {
+    yieldedForBehind = true;
+    yieldLock();
+  } else if (!behind) {
+    yieldedForBehind = false;
+  }
+});
 
 hub.onConnected(wake);                                     // what queued while offline goes out (OF-10)
 addEventListener('online', wake);

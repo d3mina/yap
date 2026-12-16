@@ -92,23 +92,23 @@
         })();
     </script>
 
-    <link rel="stylesheet" href="app.css?v={{build}}" />
-    <link rel="stylesheet" href="themes.css?v={{build}}" />
-    <link rel="stylesheet" href="themes/teahouse.css?v={{build}}" />
+    <link rel="stylesheet" href="app.css?v={{hash}}" />
+    <link rel="stylesheet" href="themes.css?v={{hash}}" />
+    <link rel="stylesheet" href="themes/teahouse.css?v={{hash}}" />
     <!-- One file per part of the screen, then one per page (css/README.md has the map). The order is part of the
          styling: two rules of the same weight are settled by the file that loads later. pages.css holds what the
          pages after it share, so it comes before them. -->
-    <link rel="stylesheet" href="css/frame.css?v={{build}}" />
-    <link rel="stylesheet" href="css/search.css?v={{build}}" />
-    <link rel="stylesheet" href="css/pickers.css?v={{build}}" />
-    <link rel="stylesheet" href="css/timeline.css?v={{build}}" />
-    <link rel="stylesheet" href="css/composer.css?v={{build}}" />
-    <link rel="stylesheet" href="css/message.css?v={{build}}" />
-    <link rel="stylesheet" href="css/signin.css?v={{build}}" />
-    <link rel="stylesheet" href="css/pages.css?v={{build}}" />
-    <link rel="stylesheet" href="css/admin.css?v={{build}}" />
-    <link rel="stylesheet" href="css/channel-settings.css?v={{build}}" />
-    <link rel="stylesheet" href="css/settings.css?v={{build}}" />
+    <link rel="stylesheet" href="css/frame.css?v={{hash}}" />
+    <link rel="stylesheet" href="css/search.css?v={{hash}}" />
+    <link rel="stylesheet" href="css/pickers.css?v={{hash}}" />
+    <link rel="stylesheet" href="css/timeline.css?v={{hash}}" />
+    <link rel="stylesheet" href="css/composer.css?v={{hash}}" />
+    <link rel="stylesheet" href="css/message.css?v={{hash}}" />
+    <link rel="stylesheet" href="css/signin.css?v={{hash}}" />
+    <link rel="stylesheet" href="css/pages.css?v={{hash}}" />
+    <link rel="stylesheet" href="css/admin.css?v={{hash}}" />
+    <link rel="stylesheet" href="css/channel-settings.css?v={{hash}}" />
+    <link rel="stylesheet" href="css/settings.css?v={{hash}}" />
     <!-- crossorigin is required even same-origin: CSS font fetches use CORS mode, and a mismatched preload is wasted. -->
     <link rel="preload" href="/fonts/InterVariable.woff2" as="font" type="font/woff2" crossorigin />
     <link rel="icon" type="image/svg+xml" href="icon.svg" />
@@ -118,12 +118,15 @@
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
 
-    <!-- Every module has a URL with the build stamp: the import map rewrites the imports inside the modules, and the
-         preloads request the same URLs, all at once instead of one import level per round trip. Both are written in
-         by the server from one scan of wwwroot/js (ShellAssets), so no list is kept by hand. The map must come before
-         the first module request. -->
+    <!-- Every module URL carries its per-file content hash. The import map covers all modules, while the preload
+         links cover only the startup graph so initial loads skip unused pages. ShellAssets builds both from wwwroot/js
+         with no manual list. The import map must appear before the first module script. -->
     <script type="importmap">{{importmap}}</script>
     {{modulepreload}}
+    <!-- Preload SignalR from head so download starts before the parser reaches the bottom of the page. -->
+    <link rel="preload" href="lib/signalr.min.js?v={{hash}}" as="script" />
+    <!-- upload.js reads this stamped URL to load tus.min.js only when an upload starts. -->
+    <meta name="tus-src" content="lib/tus.min.js?v={{hash}}" />
 </head>
 
 <body>
@@ -1544,13 +1547,9 @@
         </div>
     </template>
 
-    <!-- The two libraries are classic scripts, not imports, so the import map does not reach them: the stamp is written here. -->
-    <!-- SignalR defines the global `signalR`. js/hub.js needs it at start, so it stays a normal script before main.js. -->
-    <script src="lib/signalr.min.js?v={{build}}"></script>
-    <!-- tus defines the global `tus`. Only an upload needs it, so it is async: main.js does not wait for its download
-         and run. It can run after main.js, so js/upload.js waits for it (tusReady). The onerror attribute marks a failed
-         load for that wait: a listener added later would miss an error that already fired. -->
-    <script async id="tus-script" src="lib/tus.min.js?v={{build}}" onerror="this.dataset.failed = ''"></script>
-    <script type="module" src="js/main.js?v={{build}}"></script>
+    <!-- SignalR is a classic script, so the import map does not rewrite it. It defines the global `signalR`
+         that js/hub.js requires at startup, so it stays a blocking script before main.js. -->
+    <script src="lib/signalr.min.js?v={{hash}}"></script>
+    <script type="module" src="js/main.js?v={{hash}}"></script>
 </body>
 </html>

@@ -5,9 +5,10 @@
 // (ShellEndpoints, ShellAssets): a new build is a new worker, which precaches the new shell into its own cache and
 // deletes the old ones at activate. The shell and its files are cache-first (OF-18): a page runs the build its
 // worker installed, with no round trip before the paint, and the new-version strip asks for a reload when the server
-// has a newer build (SH-20). Every script and stylesheet URL carries the build stamp (?v=), so an entry in the cache
-// never means something else later. Emoji images and content-addressed media are cache-first too: their names never
-// change meaning. The browser fetches this file at every registration and installs it anew when a byte changed.
+// has a newer build (SH-20). Every shell file uses a per-file content hash (?v=). The install handler copies
+// unchanged entries from prior shell caches and fetches only changed files. Emoji images and content-addressed media
+// are cache-first too: their names never change meaning. The browser fetches this file on registration and installs
+// it when a byte changes.
 
 const BUILD = '{{build}}';
 const SHELL_CACHE = `yap-shell-${BUILD}`;
@@ -19,9 +20,17 @@ const SHELL_CACHE = `yap-shell-${BUILD}`;
 const EMOJI_CACHE = 'yap-emoji-v2';
 const MEDIA_CACHE = 'yap-media-v1';
 
-// What the shell needs to paint without a network, from one scan of wwwroot at startup. The page itself is stored
-// under /login: every client route answers the same document, and /login is the one that never redirects.
+// Widen and auto-clear the resource timing buffer so install precaching (~80 files) does not drop page fetch entries.
+self.performance?.setResourceTimingBufferSize?.(1000);
+if (self.performance?.clearResourceTimings) {
+    self.performance.onresourcetimingbufferfull = () => self.performance.clearResourceTimings();
+}
+
+// The server generates SHELL_URLS from wwwroot at startup. /login stores the HTML shell because it never redirects.
 const SHELL_URLS = {{shell}};
+// PLAIN_URLS lists plain assets (font, icons, audio) under hashed keys so deploys reuse unchanged files and invalidate changed files.
+const PLAIN_URLS = {{plain}};
+const SHELL_SET = new Set([...SHELL_URLS, ...PLAIN_URLS]);
 // The client routes (ShellEndpoints.Routes) and the installed app's launch URL. The root, the login page, the
 // verification page and an invite ask the server first: it answers a signed-out visitor differently there (the
 // welcome page, AD-36; the visitor log, AD-20). The stored shell is their fallback without a network (OF-06).
@@ -30,13 +39,66 @@ const SERVER_FIRST = /^\/(?:login|verify\/[^/]+|invite\/[^/]+)?$/;   // update.j
 const EMOJI_HOSTS = ['cdn.jsdelivr.net'];
 const EMOJI_PATHS = ['/emoji-fallback/', '/emoji-packs/', '/custom-emojis/'];
 const MEDIA_PATHS = ['/uploads/', '/gif-cache/', '/media-cache/'];
+const ORIGIN_PREFIX = `${self.location.origin}/`;
+
+// Track network fetches per client window so Admin Diagnostics reports real cache hits and wire bytes (AD-41).
+const CLIENT_FETCH_MAX_CLIENTS = 20;
+const CLIENT_FETCH_MAX_ENTRIES = 500;
+const clientFetches = new Map();   // clientId -> Array<{ url, at, cl, nav }>
 
 self.addEventListener('install', event => {
-    event.waitUntil(caches.open(SHELL_CACHE).then(cache =>
-        // One missing file must not stop the install: add what the server has.
-        Promise.all(SHELL_URLS.map(url => cache.add(url).catch(() => {})))));
+    event.waitUntil(precache());
     self.skipWaiting();
 });
+
+async function precache() {
+    // Read cache names before opening SHELL_CACHE so coldInstall stays accurate.
+    const existingNames = await caches.keys();
+    const coldInstall = !existingNames.some(n => n.startsWith('yap-shell-'));
+    // Open only prior shell caches. Global caches.match opens yap-emoji-v2 and yap-media-v1, which stalls WebKit.
+    const prevCaches = await Promise.all(
+        existingNames.filter(n => n.startsWith('yap-shell-') && n !== SHELL_CACHE).map(n => caches.open(n)));
+    const cache = await open(SHELL_CACHE);
+
+    async function cacheLogin() {
+        // Always fetch /login fresh because it carries the new data-build stamp.
+        const res = await fetch('/login', { cache: 'no-cache' });
+        if (res.status !== 200 || res.type === 'opaque') throw new Error(`precache /login: ${res.status}`);
+        await cache.put('/login', res);
+    }
+
+    async function cacheAsset(url, isPlain) {
+        const current = await cache.match(url);
+        if (current && current.status === 200 && current.type !== 'opaque') return;
+
+        for (const prev of prevCaches) {
+            try {
+                const hit = await prev.match(url);
+                if (hit && hit.status === 200 && hit.type !== 'opaque') {
+                    await cache.put(url, hit);
+                    return;
+                }
+            } catch { /* fall back to the next cache or a network fetch */ }
+        }
+
+        // On a cold install, fetch the immutable font bare to hit HTTP cache instead of downloading 344 KB twice.
+        // Keep hashed URLs for non-font plain assets so a bare HTTP cache entry cannot bind stale bytes to a new hash.
+        const fetchUrl = isPlain && coldInstall && url.startsWith('/fonts/') ? url.split('?')[0] : url;
+        const res = await fetch(fetchUrl);
+        // Reject the install if any fetch fails so activate never deletes a working offline shell.
+        if (res.status !== 200 || res.type === 'opaque') throw new Error(`precache ${url}: ${res.status}`);
+        await cache.put(url, res);
+    }
+
+    // Settle all fetches before throwing so completed writes persist in SHELL_CACHE for a later retry.
+    const outcomes = await Promise.allSettled([
+        cacheLogin(),
+        ...SHELL_URLS.filter(u => u !== '/login').map(u => cacheAsset(u, false)),
+        ...PLAIN_URLS.map(u => cacheAsset(u, true)),
+    ]);
+    const failed = outcomes.find(r => r.status === 'rejected');
+    if (failed) throw failed.reason;
+}
 
 self.addEventListener('activate', event => {
     event.waitUntil(caches.keys()
@@ -52,7 +114,9 @@ self.addEventListener('fetch', event => {
         // The emoji's CDN also serves the admin's chart script and the install guide (admin.js, pwa.js): script and
         // link tags with an integrity hash, which the browser checks on the answer it gets from here, cached or
         // not. Only images are remembered in the worker's memory.
-        if (EMOJI_HOSTS.includes(url.host)) event.respondWith(request.destination === 'image' ? rememberedFirst(request) : cacheFirst(request, EMOJI_CACHE));
+        if (EMOJI_HOSTS.includes(url.host)) {
+            event.respondWith(request.destination === 'image' ? rememberedFirst(request) : cacheFirst(request, EMOJI_CACHE));
+        }
         return;
     }
     if (url.pathname.startsWith('/api/') || url.pathname.startsWith('/hub')) return;   // live data, never cached
@@ -61,18 +125,81 @@ self.addEventListener('fetch', event => {
     // /pwa-launch: the shell answers it too, and the page finishes the sign-in hand-off itself (main.js). Any
     // other navigation (an upload opened in a new tab, an unknown path) goes to the server.
     if (request.mode === 'navigate') {
-        if (SERVER_FIRST.test(url.pathname)) event.respondWith(fetch(request).catch(() => shell()));
-        else if (ROUTES.test(url.pathname)) event.respondWith(shell(request));
+        const navClientId = event.resultingClientId || event.clientId;
+        if (SERVER_FIRST.test(url.pathname)) event.respondWith(trackedFetch(navClientId, request, true).catch(() => shell()));
+        else if (ROUTES.test(url.pathname)) event.respondWith(shell(request, navClientId));
         return;
     }
-    if (isShellAsset(url.pathname)) { event.respondWith(cacheFirst(request, SHELL_CACHE)); return; }
-    if (EMOJI_PATHS.some(p => url.pathname.startsWith(p))) { event.respondWith(rememberedFirst(request)); return; }
+    if (isShellAsset(url.pathname)) { event.respondWith(cacheFirst(request, SHELL_CACHE, event.clientId)); return; }
+    if (EMOJI_PATHS.some(p => url.pathname.startsWith(p))) { event.respondWith(rememberedFirst(request, event.clientId)); return; }
     // Content-addressed media. Profile pictures keep a stable URL and are left to the HTTP cache; range
     // requests cannot be served from the Cache API.
     if (MEDIA_PATHS.some(p => url.pathname.startsWith(p)) && !url.pathname.startsWith('/uploads/profiles/') && !request.headers.has('range')) {
-        event.respondWith(cacheFirst(request, MEDIA_CACHE));
+        event.respondWith(cacheFirst(request, MEDIA_CACHE, event.clientId));
     }
 });
+
+// Answer build and load-stats queries from client pages, and honor explicit activation requests.
+self.addEventListener('message', event => {
+    const type = event.data?.type;
+    if (type === 'GET_BUILD') event.ports?.[0]?.postMessage(BUILD);
+    else if (type === 'LOAD_STATS') event.ports?.[0]?.postMessage(buildLoadStats(event.source?.id));
+    else if (type === 'SKIP_WAITING') self.skipWaiting();
+});
+
+async function trackedFetch(clientId, request, nav = false) {
+    const at = self.performance?.now?.() ?? 0;
+    const response = await fetch(request);
+    // Record only same-origin fetches after fetch resolves so CDN misses do not fill the cap and offline shell() counts as cached.
+    if (clientId && request.url.startsWith(ORIGIN_PREFIX)) {
+        let list = clientFetches.get(clientId);
+        if (!list) {
+            if (clientFetches.size >= CLIENT_FETCH_MAX_CLIENTS) clientFetches.delete(clientFetches.keys().next().value);
+            list = [];
+            clientFetches.set(clientId, list);
+        }
+        if (list.length < CLIENT_FETCH_MAX_ENTRIES) {
+            const parsed = Number(response.headers.get('content-length'));
+            const cl = Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
+            list.push({ url: request.url, at, cl, nav });
+        }
+    }
+    return response;
+}
+
+function buildLoadStats(clientId) {
+    const raw = (clientId && clientFetches.get(clientId)) || [];
+    const entries = self.performance?.getEntriesByType?.('resource') || [];
+    const used = new Set();
+    let navProtocol = null;
+    let anyProtocol = null;
+
+    const fetches = raw.map(f => {
+        let match = null;
+        for (let i = 0; i < entries.length; i++) {
+            if (used.has(i)) continue;
+            const r = entries[i];
+            if (r.name === f.url && r.startTime >= f.at - 10) {
+                used.add(i);
+                match = r;
+                break;
+            }
+        }
+        // Keep protocol same-origin so CDN emoji fetches do not overwrite this server's protocol.
+        if (match?.nextHopProtocol && f.url.startsWith(ORIGIN_PREFIX)) {
+            if (f.nav && !navProtocol) navProtocol = match.nextHopProtocol;
+            if (!anyProtocol) anyProtocol = match.nextHopProtocol;
+        }
+        // Accept transferSize === 0 only when deliveryType or body sizes confirm real timing data (Safari/WebKit guard).
+        const hasTiming = match && typeof match.transferSize === 'number'
+            && (match.transferSize > 0 || match.deliveryType === 'cache'
+                || match.encodedBodySize > 0 || match.decodedBodySize > 0);
+        const transferSize = hasTiming ? match.transferSize : null;
+        return { url: f.url, transferSize, cl: f.cl, nav: f.nav };
+    });
+
+    return { build: BUILD, protocol: navProtocol || anyProtocol, fetches };
+}
 
 function isShellAsset(pathname) {
     return /\.(js|css|woff2|svg|png|webp|mp3)$/.test(pathname) && !MEDIA_PATHS.some(p => pathname.startsWith(p)) && !EMOJI_PATHS.some(p => pathname.startsWith(p));
@@ -81,23 +208,27 @@ function isShellAsset(pathname) {
 // The stored page, or the server's when the install has not stored one yet (a first visit). The install is the only
 // writer of the /login entry: a navigation's own answer is never stored, because the server answers some paths with
 // something else (the welcome page at the root).
-async function shell(request = null) {
+async function shell(request = null, clientId = '') {
     const cached = await (await open(SHELL_CACHE)).match('/login');
     if (cached) return cached;
-    return request ? fetch(request).catch(() => Response.error()) : Response.error();
+    return request ? trackedFetch(clientId, request, true).catch(() => Response.error()) : Response.error();
 }
 
 // The cache, and the network for a miss, with a copy into the cache for later. An opaque entry (a script tag's
 // no-cors fetch) is no answer for a CORS request such as an emoji <img crossorigin>: the browser would show a
 // broken picture. Such a pair fetches again and the real answer wins.
-async function cacheFirst(request, cacheName) {
+async function cacheFirst(request, cacheName, clientId = '') {
+    const url = new URL(request.url);
     const cache = await open(cacheName);
-    const cached = await cache.match(request);
+    // Bare shell URLs match hashed entries via ignoreSearch. Versioned ?v= requests require an exact hash match.
+    const matchOptions = cacheName === SHELL_CACHE && !url.search ? { ignoreSearch: true } : undefined;
+    const cached = await cache.match(request, matchOptions);
     if (cached && !(cached.type === 'opaque' && request.mode === 'cors')) return cached;
     try {
-        const response = await fetch(request);
-        // a 206 range answer cannot be cached
-        if (response.status === 200 || response.type === 'opaque') cache.put(request, response.clone()).catch(() => {});
+        const response = await trackedFetch(clientId, request);
+        // Skip 206 range responses, and skip foreign ?v= URLs in SHELL_CACHE to prevent cache poisoning on reverts.
+        const skipShellPut = cacheName === SHELL_CACHE && url.search && !SHELL_SET.has(url.pathname + url.search);
+        if (!skipShellPut && (response.status === 200 || response.type === 'opaque')) cache.put(request, response.clone()).catch(() => {});
         return response;
     } catch {
         return Response.error();
@@ -120,10 +251,10 @@ function open(name) {
 // as the person scrolls; when it is full it starts over, and the rows read the storage once more.
 const remembered = new Map();   // url -> Promise<{ status, headers, body } | null>
 const REMEMBER_MAX = 1000;      // a few kilobytes each
-function rememberedFirst(request) {
+function rememberedFirst(request, clientId = '') {
     if (!remembered.has(request.url)) {
         if (remembered.size >= REMEMBER_MAX) remembered.clear();
-        remembered.set(request.url, cacheFirst(request, EMOJI_CACHE)
+        remembered.set(request.url, cacheFirst(request, EMOJI_CACHE, clientId)
             .then(async response => response.ok && response.type !== 'opaque' ? { status: response.status, headers: [...response.headers], body: await response.arrayBuffer() } : null)
             .catch(() => null));
     }

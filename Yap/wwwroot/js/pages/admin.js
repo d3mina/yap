@@ -595,8 +595,8 @@ const PHASES = [
 const LOAD_COLUMNS = [
   'Who',
   'Device',
-  { text: 'Build', title: "The build the page ran; red when this server runs a newer one. 'worker' names the build that registered the service worker when it is not the same." },
-  { text: 'HTTP', title: 'h2, h3 or http/1.1: how the page came' },
+  { text: 'Build', title: "The build the page ran; red when this server runs a newer one. 'worker' names the service worker's build when it is not the same." },
+  { text: 'HTTP', title: 'h2, h3 or http/1.1: how this server answered' },
   ...PHASES.map(p => ({ text: p.text, title: p.title })),
   { text: 'Cached / files', title: 'Same-origin files a cache answered with no bytes on the wire / all files of the load, the page included' },
   { text: 'KB', title: 'Kilobytes on the wire, same-origin files' },
@@ -693,7 +693,7 @@ function diagnostics(host) {
     [...d.sessions, ...d.recentlyClosed].forEach(s => groupOf(s).sessions.push(s));   // live first, then the ring of closed ones
     return [...groups.values()].flatMap(g => [userRow(g), ...g.sessions.map(connectionRow)]);
   };
-  // The build the page ran, red when this server runs a newer one, with the build that registered its service worker
+  // The build the page ran, red when this server runs a newer one, with the service worker's build
   // when that one differs. On 2026-10-30 an iPhone's installed app stayed on an old build through every Reload tap and
   // nothing here could show it; now a device left behind is one red cell. An old client reports no build.
   const buildCell = load => {

@@ -28,10 +28,9 @@ public static class ShellEndpoints
         "/m/{code}",   // a message link (TL-43); the client reads the code and asks the hub where the message is
     ];
 
-    public static void MapShell(this WebApplication app)
+    public static void MapShell(this WebApplication app, ShellAssets startupAssets, string brandingPath)
     {
         var env = app.Environment;
-        var assets = new ShellAssets(env.WebRootPath, BuildInfo.Time);
         var config = app.Services.GetRequiredService<ServerConfig>();   // a singleton; the name comes from appsettings and changes with a restart
         // The client routes as one pattern for the worker: "{id:guid}" and "{user}" become one path segment.
         var routePattern = string.Join("|", Routes.Select(r => Regex.Replace(r, @"\{[^}]*\}", "[^/]+")));
@@ -41,13 +40,16 @@ public static class ShellEndpoints
         string Worker() => env.IsDevelopment() ? Read("service-worker.js") : cachedWorker ??= Read("service-worker.js");
         string Read(string file)
         {
+            // In Development, rescan on each request so edits get a new hash without a restart.
+            var assets = env.IsDevelopment() ? new ShellAssets(env.WebRootPath, brandingPath, BuildInfo.Time) : startupAssets;
             using var reader = new StreamReader(env.WebRootFileProvider.GetFileInfo(file).CreateReadStream());
-            return reader.ReadToEnd()
+            return assets.StampHtml(reader.ReadToEnd())
                 .Replace("{{build}}", BuildInfo.Time)
                 .Replace("{{project}}", WebUtility.HtmlEncode(config.ProjectName))
                 .Replace("{{importmap}}", assets.ImportMap)
                 .Replace("{{modulepreload}}", assets.ModulePreloads)
                 .Replace("{{shell}}", assets.ShellList)
+                .Replace("{{plain}}", assets.PlainList)
                 .Replace("{{routes}}", routePattern);
         }
 
