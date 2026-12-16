@@ -17,7 +17,7 @@
 
 import { state, on, setRegistrations, projectName } from '../store.js';
 import { api } from '../api.js';
-import { clone, el, replace, append } from '../render/dom.js';
+import { clone, el, icon, replace, append } from '../render/dom.js';
 import { inline } from '../render/text.js';
 import { avatar } from '../render/avatar.js';
 import { roleBadge } from '../render/badge.js';
@@ -27,6 +27,7 @@ import { setTitle } from '../notify.js';
 import { GifLibrary, size } from '../ui/gif-library.js';
 import { tooltips } from '../ui/tooltip.js';
 import { confirm, notice } from '../ui/confirm.js';
+import * as overlays from '../ui/overlays.js';
 import { thumbHashUrl } from '../render/thumbhash.js';
 
 // The tabs in the order of the tab bar: the id, the label, and the function that builds the tab in its pane (it may
@@ -619,6 +620,115 @@ const PUSH_RESULT_COLUMNS = [
 ];
 const UNREAD_COLUMNS = ['When', 'User', 'Channel', 'Change', 'Trigger', 'Device state'];
 
+// Map usernames to User1, User2, ... and IP addresses to IP1, IP2, ... inside one copied table.
+// Create a new instance on each copy so labels match within that table and do not persist across copies.
+function createAnonymizer() {
+  const users = new Map(), ips = new Map();
+  const labelFor = (map, prefix, raw) => {
+    if (!raw) return '-';
+    const trimmed = String(raw).trim();
+    if (!trimmed || trimmed === '?') return trimmed || '-';
+    const key = trimmed.toLowerCase();
+    let label = map.get(key);
+    if (!label) map.set(key, label = `${prefix}${map.size + 1}`);
+    return label;
+  };
+  return {
+    user: name => labelFor(users, 'User', name),
+    ip: addr => labelFor(ips, 'IP', addr),
+  };
+}
+
+const mdCell = value => String(value ?? '-').replace(/\r?\n/g, ' ').replace(/\|/g, '\\|').trim() || '-';
+const markdownTable = (title, headers, rows) => {
+  const names = headers.map(h => typeof h === 'string' ? h : h.text);
+  return [
+    title ? `### ${title}\n` : null,
+    `| ${names.map(mdCell).join(' | ')} |`,
+    `| ${names.map(() => '---').join(' | ')} |`,
+    ...rows.map(r => `| ${r.map(mdCell).join(' | ')} |`),
+  ].filter(Boolean).join('\n');
+};
+
+// Replace both usernames in a "A ↔ B" DM string while keeping room names such as "#lobby" untouched.
+const anonPair = (text, anon) => text.split(' ↔ ').map(p => anon.user(p)).join(' ↔ ');
+const anonViewing = (viewing, anon) => {
+  if (!viewing) return '-';
+  if (viewing.startsWith('DM: ') && viewing.includes(' ↔ ')) return `DM: ${anonPair(viewing.slice(4), anon)}`;
+  return viewing;
+};
+const anonChannel = (channel, anon) => {
+  if (!channel) return '-';
+  return channel.includes(' ↔ ') ? anonPair(channel, anon) : channel;
+};
+const anonTrigger = (source, anon) => {
+  if (!source) return '-';
+  if (source.startsWith('msg from ')) return `msg from ${anon.user(source.slice(9))}`;
+  return source;
+};
+
+// Start clipboard.writeText synchronously inside the click gesture so Safari permits the write.
+// Fall back to execCommand for non-HTTPS contexts and to a modal textarea if clipboard access is blocked.
+async function copyText(text) {
+  if (navigator.clipboard?.writeText) {
+    try { await navigator.clipboard.writeText(text); return true; } catch { /* try legacy copy */ }
+  }
+  try {
+    const area = el('textarea', { readonly: '', style: { position: 'fixed', left: '-9999px', top: '0', opacity: '0' } });
+    area.value = text;
+    document.body.append(area);
+    area.select();
+    const ok = document.execCommand('copy');
+    area.remove();
+    if (ok) return true;
+  } catch { /* show manual copy dialog */ }
+  return false;
+}
+
+// Mount this dialog on document.body through overlays so the 30 s Diagnostics refresh does not remove it.
+function showCopyFallback(title, text) {
+  const area = el('textarea', { class: 'diag-copy-fallback', readonly: '' });
+  area.value = text;
+  const closeBtn = el('button', { class: 'confirm-ok', type: 'button', onclick: () => close() }, 'Close');
+  const box = el('div', { class: 'delete-confirm-dialog diag-copy-dialog', role: 'dialog', 'aria-modal': 'true' },
+    el('h3', { class: 'delete-confirm-title' }, title),
+    el('p', { class: 'delete-confirm-text' }, 'The browser blocked clipboard access. Copy the anonymized table below.'),
+    area,
+    el('div', { class: 'delete-confirm-actions' }, closeBtn));
+  const overlay = el('div', { class: 'delete-confirm-overlay' }, box);
+  overlay.addEventListener('click', e => { if (e.target === overlay) close(); });
+  document.body.append(overlay);
+  const close = overlays.open({ element: box, outsideCloses: false, onClose: () => overlay.remove() });
+  area.focus();
+  area.select();
+}
+
+function diagCopyButton(title, buildText) {
+  const idle = () => [icon('copy-line', { width: 14, height: 14 }), 'Copy anonymized'];
+  const done = () => [icon('check', { width: 14, height: 14, 'stroke-width': 2.5 }), 'Copied'];
+  let resetTimer = 0;
+  // Use a native title instead of data-tip so touch taps copy the table instead of opening a tooltip.
+  const btn = el('button', {
+    class: 'diag-copy-btn',
+    type: 'button',
+    title: 'Copy as Markdown table with usernames and IPs replaced by User1, IP1, ...',
+    'aria-label': `Copy ${title} anonymized`,
+    onclick: async () => {
+      const text = buildText();
+      const ok = await copyText(text);
+      if (!ok) { showCopyFallback(title, text); return; }
+      clearTimeout(resetTimer);
+      btn.classList.add('copied');
+      replace(btn, done());
+      resetTimer = setTimeout(() => {
+        btn.classList.remove('copied');
+        replace(btn, idle());
+      }, 2000);
+    },
+  }, idle());
+  return btn;
+}
+
 function diagnostics(host) {
   let charts = {}, chartSeconds = 86_400, closed = false;
   const body = el('div');
@@ -683,7 +793,7 @@ function diagnostics(host) {
       td(s.connected ? `${transportText(s)} · ${ago(s.connectedAt)}` : `${transportText(s)} · closed ${ago(s.closedAt ?? s.droppedAt)}`),
       ...waitCells(s.latency));
   };
-  const latencyRows = d => {
+  const latencyGroups = d => {
     const groups = new Map(d.users.map(u => [u.userId, { ...u, sessions: [] }]));   // worst round trip first, as the server orders them
     const groupOf = s => {
       let g = groups.get(s.userId);
@@ -691,8 +801,9 @@ function diagnostics(host) {
       return g;
     };
     [...d.sessions, ...d.recentlyClosed].forEach(s => groupOf(s).sessions.push(s));   // live first, then the ring of closed ones
-    return [...groups.values()].flatMap(g => [userRow(g), ...g.sessions.map(connectionRow)]);
+    return [...groups.values()];
   };
+  const latencyRows = d => latencyGroups(d).flatMap(g => [userRow(g), ...g.sessions.map(connectionRow)]);
   // The build the page ran, red when this server runs a newer one, with the service worker's build
   // when that one differs. On 2026-10-30 an iPhone's installed app stayed on an old build through every Reload tap and
   // nothing here could show it; now a device left behind is one red cell. An old client reports no build.
@@ -712,10 +823,107 @@ function diagnostics(host) {
     td(`${s.load.cached} / ${s.load.requests}`),
     td(ms(s.load.bytes / 1024)),
     td(ago(s.load.at)));
-  const loadRows = d => [...d.sessions, ...d.recentlyClosed]
+  const loadEntries = d => [...d.sessions, ...d.recentlyClosed]
     .filter(s => s.load)
-    .sort((a, b) => (b.load.rows ?? -1) - (a.load.rows ?? -1))
-    .map(loadRow);
+    .sort((a, b) => (b.load.rows ?? -1) - (a.load.rows ?? -1));
+  const loadRows = d => loadEntries(d).map(loadRow);
+  const msText = v => v == null ? '-' : String(Math.round(v));
+  const transportExport = s => s.transport === 'WebSockets' ? 'WS' : s.transport ? '⚠ Fallback' : '-';
+  const waitTexts = latency => [
+    ...WAITS.map(w => {
+      const s = latency.stats?.[w.key];
+      return s ? w.show.map(k => msText(s[k])).join(' / ') : '-';
+    }),
+    latency.slowEventCount ? `${latency.slowEventCount}× (max ${msText(latency.maxEventMs)}ms)` : '-',
+  ];
+  const exportSessions = d => {
+    const anon = createAnonymizer();
+    return markdownTable('Sessions (anonymized)', SESSION_COLUMNS, d.sessions.map(s => [
+      anon.user(s.username),
+      `${s.isMobile ? '📱' : '🖥️'} ${anon.ip(s.clientIp)}${s.clientIpv4 && s.clientIpv4 !== s.clientIp ? ` · v4 ${anon.ip(s.clientIpv4)}` : ''}`,
+      transportExport(s),
+      `${s.connected ? '✓' : `✗ ${ago(s.closedAt ?? s.droppedAt)}`}${s.ghost ? ' (ghost)' : ''}`,
+      s.visible ? 'yes' : 'no',
+      s.status ?? '-',
+      anonViewing(s.viewing, anon),
+      ago(s.lastInputAt),
+      ago(s.lastHeartbeatAt),
+      ago(s.connectedAt),
+    ]));
+  };
+  const exportLatency = d => {
+    const anon = createAnonymizer();
+    const rows = latencyGroups(d).flatMap(g => {
+      const live = g.sessions.filter(s => s.connected).length;
+      return [
+        [anon.user(g.username), live ? `${live} live` : 'no connection', ...waitTexts(g.latency)],
+        ...g.sessions.map(s => [
+          `↳ ${s.isMobile ? '📱' : '🖥️'} ${anon.ip(s.clientIp)}`,
+          s.connected ? `${transportExport(s)} · ${ago(s.connectedAt)}` : `${transportExport(s)} · closed ${ago(s.closedAt ?? s.droppedAt)}`,
+          ...waitTexts(s.latency),
+        ]),
+      ];
+    });
+    return markdownTable('Latency by user (ms, anonymized)', LATENCY_COLUMNS, rows);
+  };
+  const exportLoads = d => {
+    const anon = createAnonymizer();
+    const serverBuild = state.config?.buildStamp;
+    const rows = loadEntries(d).map(s => {
+      const build = s.load.build
+        ? (s.load.worker && s.load.worker !== s.load.build ? `${s.load.build} · worker ${s.load.worker}` : s.load.build)
+        : null;
+      const outdated = build && serverBuild && s.load.build !== serverBuild;
+      return [
+        anon.user(s.username),
+        `${s.isMobile ? '📱' : '🖥️'} ${[s.browser, s.os].filter(Boolean).join(' · ') || '-'}${s.pwa ? ' · app' : ''}`,
+        build ? (outdated ? `${build} (old)` : build) : '-',
+        s.load.protocol ?? '-',
+        ...PHASES.map(p => msText(s.load[p.key])),
+        `${s.load.cached} / ${s.load.requests}`,
+        msText(s.load.bytes / 1024),
+        `${ago(s.load.at)}${s.load.hidden ? ' (hidden)' : ''}`,
+      ];
+    });
+    const heading = serverBuild ? `Load time (ms, server build ${serverBuild}, anonymized)` : 'Load time (ms, anonymized)';
+    return markdownTable(heading, LOAD_COLUMNS, rows);
+  };
+  const exportPushAudit = d => {
+    const anon = createAnonymizer();
+    const parts = [];
+    if (d.push.decisions.length) {
+      parts.push(markdownTable('Push decisions (anonymized)', PUSH_DECISION_COLUMNS, d.push.decisions.map(x => [
+        ago(x.at),
+        `${anon.user(x.from)} → ${anon.user(x.to)}`,
+        x.outcome ?? '-',
+        String(x.totalUnread ?? '-'),
+        String(x.subscriptions ?? '-'),
+        x.sessions || '-',
+      ])));
+    }
+    if (d.push.results.length) {
+      parts.push(markdownTable('Push results (anonymized)', PUSH_RESULT_COLUMNS, d.push.results.map(x => [
+        ago(x.at),
+        anon.user(x.to),
+        `${x.sent} / ${x.failed} / ${x.total}`,
+        x.muted ? 'muted' : '-',
+        x.note ?? '-',
+      ])));
+    }
+    return parts.join('\n\n');
+  };
+  const exportUnreadAudit = d => {
+    const anon = createAnonymizer();
+    return markdownTable('Unread audit (anonymized)', UNREAD_COLUMNS, d.unread.map(x => [
+      ago(x.at),
+      anon.user(x.user),
+      anonChannel(x.channel, anon),
+      x.kind === 'clear' ? `clear (${x.count})` : `+1 → ${x.count}`,
+      anonTrigger(x.source, anon),
+      x.sessionState && x.sessionState !== '—' ? x.sessionState : '-',
+    ]));
+  };
+  const cardHead = (title, action) => el('div', { class: 'diag-card-head' }, el('h4', null, title), action ?? null);
   async function refresh() {
     let d;
     const seconds = chartSeconds;
@@ -724,7 +932,9 @@ function diagnostics(host) {
     if (seconds !== chartSeconds) return;   // the range changed while this request ran; the request for the new range draws
     if (closed) return;                     // the tab closed while it ran: charts made now would have nobody to destroy them
     const latest = d.latest ?? {};
+    const hasLatency = !!(d.users.length || d.sessions.length || d.recentlyClosed.length);
     const loads = loadRows(d);
+    const hasPush = !!(d.push.decisions.length || d.push.results.length);
     replace(body, [
       el('div', { class: 'diag-stats' },
         statCard('Users', String(latest.uniqueUsers ?? 0)),
@@ -733,19 +943,19 @@ function diagnostics(host) {
         statCard('Connections', String((latest.activeConnections ?? 0) + (latest.disconnectedConnections ?? 0))),
         statCard('Channels', String(latest.channels ?? latest.totalChannels ?? 0))),
       el('div', { class: 'diag-chart-card', style: { marginBottom: '16px' } },
-        el('h4', null, 'Sessions — presence truth table'),
+        cardHead('Sessions — presence truth table', d.sessions.length ? diagCopyButton('Sessions', () => exportSessions(d)) : null),
         d.sessions.length
           ? table(SESSION_COLUMNS, d.sessions.map(sessionRow))
           : el('p', { style: { color: 'var(--text-secondary)', margin: 0 } }, 'No active sessions.')),
       el('div', { class: 'diag-chart-card', style: { marginBottom: '16px' } },
-        el('h4', null, 'Latency by user'),
+        cardHead('Latency by user', hasLatency ? diagCopyButton('Latency by user', () => exportLatency(d)) : null),
         el('p', { class: 'section-hint', style: { margin: '0 0 8px' } },
           'Milliseconds since the last restart. A user row covers all their connections; under it are the live connections, in grey the recently closed. Hover or tap a header for what it measures.'),
-        d.users.length || d.sessions.length || d.recentlyClosed.length
+        hasLatency
           ? table(LATENCY_COLUMNS, latencyRows(d), 'users-table logs-table')
           : el('p', { style: { color: 'var(--text-secondary)', margin: 0 } }, 'No connections tracked yet.')),
       el('div', { class: 'diag-chart-card', style: { marginBottom: '16px' } },
-        el('h4', null, 'Load time'),
+        cardHead('Load time', loads.length ? diagCopyButton('Load time', () => exportLoads(d)) : null),
         el('p', { class: 'section-hint', style: { margin: '0 0 8px' } },
           'One row per page load, for the live connections and the last 50 closed, in milliseconds from the start of the load, the slowest server rows first. Grey: the tab was hidden while it loaded.'),
         loads.length
@@ -761,8 +971,8 @@ function diagnostics(host) {
           ]
           : el('p', { style: { color: 'var(--text-secondary)', margin: 0 } }, '⚠️ Not configured — no VAPID keys set.')),
       el('div', { class: 'diag-chart-card', style: { marginBottom: '16px' } },
-        el('h4', null, 'Push audit — decisions & results'),
-        d.push.decisions.length || d.push.results.length ? [
+        cardHead('Push audit — decisions & results', hasPush ? diagCopyButton('Push audit', () => exportPushAudit(d)) : null),
+        hasPush ? [
           table(PUSH_DECISION_COLUMNS, d.push.decisions.map(x => el('tr',
             String(x.outcome ?? '').startsWith('suppressed') ? { style: { color: 'var(--color-warning)' } } : null,
             td(ago(x.at)),
@@ -780,7 +990,7 @@ function diagnostics(host) {
             td(x.note ?? '—')))),
         ] : el('p', { style: { color: 'var(--text-secondary)', margin: 0 } }, 'No push activity since restart.')),
       el('div', { class: 'diag-chart-card', style: { marginBottom: '16px' } },
-        el('h4', null, 'Unread audit — DM badge changes'),
+        cardHead('Unread audit — DM badge changes', d.unread.length ? diagCopyButton('Unread audit', () => exportUnreadAudit(d)) : null),
         d.unread.length
           ? table(UNREAD_COLUMNS, d.unread.map(x => el('tr', null,
             td(ago(x.at)),

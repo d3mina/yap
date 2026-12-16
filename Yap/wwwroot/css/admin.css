@@ -1448,12 +1448,58 @@
     margin: 0 0 0.75rem 0;
 }
 
-/* Server load: the title and its range select on one line. */
-.diag-card-head { display: flex; align-items: center; justify-content: space-between; gap: 0.75rem; margin-bottom: 0.75rem; }
+/* Align the card title on the left and the control on the right. Wrap onto a second line on narrow screens. */
+.diag-card-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.5rem 0.75rem; margin-bottom: 0.75rem; }
 /* .diag-chart-card in front: it must beat .diag-chart-card h4 by specificity, not by source order. */
 .diag-chart-card .diag-card-head h4 { margin: 0; }
 /* Two classes: it must beat .log-filter-select (the same element) by specificity, not by source order. */
 .log-filter-select.diag-range { padding: 0.25rem 0.5rem; font-size: 0.8125rem; }
+
+.diag-copy-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.375rem;
+    padding: 0.25rem 0.625rem;
+    background: var(--bg-secondary);
+    border: 1px solid var(--border-dark);
+    border-radius: 6px;
+    color: var(--text-secondary);
+    font-size: 0.75rem;
+    font-weight: 500;
+    cursor: pointer;
+    white-space: nowrap;
+    flex-shrink: 0;
+    transition: background-color 0.15s, color 0.15s, border-color 0.15s;
+}
+.diag-copy-btn:hover {
+    background: var(--bg-hover);
+    color: var(--text-white);
+    border-color: var(--text-muted);
+}
+.diag-copy-btn.copied {
+    color: var(--status-online);
+    border-color: var(--status-online);
+}
+
+/* Use two classes so this width overrides .delete-confirm-dialog in message.css in any stylesheet order. */
+.delete-confirm-dialog.diag-copy-dialog {
+    width: min(640px, 100%);
+}
+.diag-copy-fallback {
+    width: 100%;
+    min-height: 220px;
+    box-sizing: border-box;
+    padding: 0.625rem;
+    margin-bottom: 1rem;
+    background: var(--bg-tertiary);
+    border: 1px solid var(--border-dark);
+    border-radius: 6px;
+    color: var(--text-primary);
+    font-family: monospace;
+    font-size: 0.75rem;
+    line-height: 1.45;
+    resize: vertical;
+}
 
 .diag-chart-wrapper {
     position: relative;
@@ -1524,6 +1570,11 @@
 
     .diag-chart-wrapper {
         height: 160px;
+    }
+
+    .diag-copy-btn {
+        padding: 0.375rem 0.75rem;
+        min-height: 32px;
     }
 }
 
