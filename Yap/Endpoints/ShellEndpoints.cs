@@ -1,5 +1,8 @@
+using Microsoft.Net.Http.Headers;
 using System.Net;
 using System.Security.Claims;
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.RegularExpressions;
 using Yap.Configuration;
 using Yap.Helpers;
@@ -34,23 +37,27 @@ public static class ShellEndpoints
         var config = app.Services.GetRequiredService<ServerConfig>();   // a singleton; the name comes from appsettings and changes with a restart
         // The client routes as one pattern for the worker: "{id:guid}" and "{user}" become one path segment.
         var routePattern = string.Join("|", Routes.Select(r => Regex.Replace(r, @"\{[^}]*\}", "[^/]+")));
-        string? cachedShell = null, cachedWorker = null;
-        // Development reads the files on every request, so an edit shows on reload. Production reads them once.
-        string Shell() => env.IsDevelopment() ? Read("index.html") : cachedShell ??= Read("index.html");
-        string Worker() => env.IsDevelopment() ? Read("service-worker.js") : cachedWorker ??= Read("service-worker.js");
-        string Read(string file)
+        var cachedShell = new Lazy<(byte[] Body, EntityTagHeaderValue ETag)>(() => Read("index.html"));
+        var cachedWorker = new Lazy<(byte[] Body, EntityTagHeaderValue ETag)>(() => Read("service-worker.js"));
+        // Development reads the files on every request, so an edit shows on reload. Production caches once, thread-safely.
+        (byte[] Body, EntityTagHeaderValue ETag) Shell() => env.IsDevelopment() ? Read("index.html") : cachedShell.Value;
+        (byte[] Body, EntityTagHeaderValue ETag) Worker() => env.IsDevelopment() ? Read("service-worker.js") : cachedWorker.Value;
+        // Hash the rendered bytes into a weak ETag so no-cache revalidation returns 304 when unchanged.
+        // Weak because response compression changes the wire bytes while keeping the same tag (RFC 9110 8.8.3.3).
+        (byte[] Body, EntityTagHeaderValue ETag) Read(string file)
         {
             // In Development, rescan on each request so edits get a new hash without a restart.
             var assets = env.IsDevelopment() ? new ShellAssets(env.WebRootPath, brandingPath, BuildInfo.Time) : startupAssets;
             using var reader = new StreamReader(env.WebRootFileProvider.GetFileInfo(file).CreateReadStream());
-            return assets.StampHtml(reader.ReadToEnd())
+            var body = Encoding.UTF8.GetBytes(assets.StampHtml(reader.ReadToEnd())
                 .Replace("{{build}}", BuildInfo.Time)
                 .Replace("{{project}}", WebUtility.HtmlEncode(config.ProjectName))
                 .Replace("{{importmap}}", assets.ImportMap)
                 .Replace("{{modulepreload}}", assets.ModulePreloads)
                 .Replace("{{shell}}", assets.ShellList)
                 .Replace("{{plain}}", assets.PlainList)
-                .Replace("{{routes}}", routePattern);
+                .Replace("{{routes}}", routePattern));
+            return (body, new EntityTagHeaderValue($"\"{Convert.ToHexString(SHA256.HashData(body))[..16]}\"", isWeak: true));
         }
 
         foreach (var route in Routes)
@@ -58,6 +65,7 @@ public static class ShellEndpoints
             app.MapGet(route, (HttpContext http, ClaimsPrincipal principal, ServerConfig config, UserActionLogService log, RegistrationGateService gate) =>
             {
                 // A signed-out visitor at the root gets the welcome page when the deployment has one (AD-36).
+                // Keep no ETag here so the welcome page never matches the shell ETag on '/'.
                 if (route == "/" && !principal.IsSignedIn() && config.WelcomePageEnabled
                     && File.Exists(Path.Combine(env.ContentRootPath, "Data", "welcome", "welcome.html")))
                     return Results.Content(Welcome(env, config.ProjectName), "text/html; charset=utf-8");
@@ -72,7 +80,9 @@ public static class ShellEndpoints
                         ip: IpHelper.GetClientIp(http), userAgent: http.Request.Headers.UserAgent.ToString());
 
                 http.Response.Headers.CacheControl = "no-cache";   // always revalidate: the service worker, not the HTTP cache, serves the shell
-                return Results.Content(Shell(), "text/html; charset=utf-8");
+                // Results.Bytes returns 304 with no body when If-None-Match matches the ETag.
+                var (body, etag) = Shell();
+                return Results.Bytes(body, "text/html; charset=utf-8", entityTag: etag);
             });
         }
 
@@ -81,7 +91,8 @@ public static class ShellEndpoints
         app.MapGet("/service-worker.js", (HttpContext http) =>
         {
             http.Response.Headers.CacheControl = "no-cache";
-            return Results.Content(Worker(), "text/javascript; charset=utf-8");
+            var (body, etag) = Worker();
+            return Results.Bytes(body, "text/javascript; charset=utf-8", entityTag: etag);
         });
     }
 

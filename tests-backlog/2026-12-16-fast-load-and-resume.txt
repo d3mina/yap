@@ -1,0 +1,19 @@
+Change: Serve '/' from the service worker cache when signed in (with '/?fresh=1' bypass and weak ETags on shell and worker), probe live sockets on return after 30 s hidden instead of restarting blindly, fetch '/api/bootstrap' in parallel with WebSocket connect while resetting negotiate fallback after outages, and parallelize startup IndexedDB reads and chat module loading.
+Preconditions: Running Yap server with persistence enabled and a welcome page configured, plus two accounts (admin and second user).
+User Flow:
+1. Visit '/' while signed out, confirm the welcome page loads, then sign in and send a message in the lobby.
+2. Type an unsent draft in the composer, wait for the service worker to activate, then open '/'.
+3. Open '/?fresh=1' and verify the page loads cleanly and strips '?fresh=1' from the address bar.
+4. Have the second user post a message while the first user is away from the lobby, then return to the lobby on a throttled connection.
+5. Hide the desktop chat tab for more than 30 s while it stays alive, then return to the tab and inspect Admin Diagnostics.
+6. Stop and restart the server while the chat tab stays open, wait for automatic reconnection, and trigger one more resume.
+7. Sign out and open '/'.
+Expected Result:
+- Step 1: Signed-out '/' returns HTTP 200 with the welcome page (never a stale 304 when an ETag is sent). Repeated '/login' and '/service-worker.js' requests with matching 'If-None-Match' return 304.
+- Step 2: Signed-in '/' loads from cache with zero network HTML fetch, paints stored messages, restores the saved draft, and shows the user online.
+- Step 3: '/?fresh=1' fetches HTML from the server and redirects cleanly to the active conversation URL without '?fresh=1'.
+- Step 4: The lobby unread badge stays cleared after the room opens even when account bootstrap arrives late.
+- Step 5: Returning to a live desktop tab after 30 s hidden keeps the existing WebSocket with no reconnect spinner and no new closed session in Admin Diagnostics.
+- Step 6: After the outage, reconnect and subsequent resume open a direct WebSocket without falling back to negotiate permanently.
+- Step 7: Signed-out '/' returns the server welcome page instead of the cached chat shell.
+Edge Cases: A dead socket within 30 to 75 s hidden reconnects within a few seconds after the probe fails; a frozen tab hidden longer than 75 s restarts immediately on return; clicking 'Reload & Try Again' on a startup error requests '/?fresh=1'.

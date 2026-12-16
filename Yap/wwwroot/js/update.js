@@ -8,7 +8,7 @@ import * as router from './router.js';
 export const build = document.documentElement.dataset.build;
 
 // Keep this regex identical to SERVER_FIRST in service-worker.js.
-const SERVER_FIRST = /^\/(?:login|verify\/[^/]+|invite\/[^/]+)?$/;
+const SERVER_FIRST = /^\/(?:login|verify\/[^/]+|invite\/[^/]+)$/;
 const UPDATE_TEXT = 'You are awesome and so is the new version of this app. Please refresh.';
 
 let reloading = false;
@@ -212,7 +212,8 @@ export async function reloadForNewBuild({ forceServer = false } = {}) {
   }
   const route = router.current.path + (router.current.hash ? `#${router.current.hash}` : '');
   router.keepForFreshLoad(route);
-  location.replace('/');
+  // Use ?fresh=1 so both new workers (which cache plain '/' when signed in) and older workers bypass the cache.
+  location.replace('/?fresh=1');
   return true;
 }
 

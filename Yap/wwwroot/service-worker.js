@@ -31,11 +31,11 @@ const SHELL_URLS = {{shell}};
 // PLAIN_URLS lists plain assets (font, icons, audio) under hashed keys so deploys reuse unchanged files and invalidate changed files.
 const PLAIN_URLS = {{plain}};
 const SHELL_SET = new Set([...SHELL_URLS, ...PLAIN_URLS]);
-// The client routes (ShellEndpoints.Routes) and the installed app's launch URL. The root, the login page, the
-// verification page and an invite ask the server first: it answers a signed-out visitor differently there (the
-// welcome page, AD-36; the visitor log, AD-20). The stored shell is their fallback without a network (OF-06).
+// Client routes and the installed app launch URL. Auth routes always ask the server first because the server logs
+// visits (AD-20). Plain '/' uses the cached shell when signed in (C3-02) and asks the server when signed out
+// (welcome page, AD-36) or when a query string such as ?fresh=1 forces a server load (update.js reloadForNewBuild).
 const ROUTES = new RegExp('^(?:{{routes}}|/pwa-launch)$');
-const SERVER_FIRST = /^\/(?:login|verify\/[^/]+|invite\/[^/]+)?$/;   // update.js has a copy for reloadForNewBuild; keep the two the same
+const SERVER_FIRST = /^\/(?:login|verify\/[^/]+|invite\/[^/]+)$/;   // update.js has a copy for reloadForNewBuild; keep the two the same
 const EMOJI_HOSTS = ['cdn.jsdelivr.net'];
 const EMOJI_PATHS = ['/emoji-fallback/', '/emoji-packs/', '/custom-emojis/'];
 const MEDIA_PATHS = ['/uploads/', '/gif-cache/', '/media-cache/'];
@@ -126,8 +126,13 @@ self.addEventListener('fetch', event => {
     // other navigation (an upload opened in a new tab, an unknown path) goes to the server.
     if (request.mode === 'navigate') {
         const navClientId = event.resultingClientId || event.clientId;
-        if (SERVER_FIRST.test(url.pathname)) event.respondWith(trackedFetch(navClientId, request, true).catch(() => shell()));
-        else if (ROUTES.test(url.pathname)) event.respondWith(shell(request, navClientId));
+        if (SERVER_FIRST.test(url.pathname) || (url.pathname === '/' && url.search)) {
+            event.respondWith(trackedFetch(navClientId, request, true).catch(() => shell()));
+        } else if (url.pathname === '/') {
+            event.respondWith(rootNavigation(request, navClientId));
+        } else if (ROUTES.test(url.pathname)) {
+            event.respondWith(shell(request, navClientId));
+        }
         return;
     }
     if (isShellAsset(url.pathname)) { event.respondWith(cacheFirst(request, SHELL_CACHE, event.clientId)); return; }
@@ -203,6 +208,81 @@ function buildLoadStats(clientId) {
 
 function isShellAsset(pathname) {
     return /\.(js|css|woff2|svg|png|webp|mp3)$/.test(pathname) && !MEDIA_PATHS.some(p => pathname.startsWith(p)) && !EMOJI_PATHS.some(p => pathname.startsWith(p));
+}
+
+const IDB_CHECK_TIMEOUT_MS = 400;
+
+// Check the stored bootstrap in IndexedDB without creating or upgrading the database, bounded by a short timeout
+// because WebKit service workers can stall indexedDB.open() after suspension.
+function hasSignedInBootstrap() {
+    if (typeof indexedDB === 'undefined') return Promise.resolve(false);
+    return new Promise(resolve => {
+        let settled = false;
+        let timer = 0;
+        const finish = value => {
+            if (settled) return;
+            settled = true;
+            clearTimeout(timer);
+            resolve(value);
+        };
+        timer = setTimeout(() => finish(false), IDB_CHECK_TIMEOUT_MS);
+
+        const openAndRead = () => {
+            if (settled) return;
+            try {
+                const req = indexedDB.open('yap');
+                req.onupgradeneeded = () => {
+                    // Abort so a signed-out first visit never creates an empty database before db.js creates its stores.
+                    try { req.transaction.abort(); } catch { /* ignore */ }
+                    finish(false);
+                };
+                req.onerror = e => { e?.preventDefault?.(); finish(false); };
+                req.onblocked = () => finish(false);
+                req.onsuccess = () => {
+                    const db = req.result;
+                    if (settled) { try { db.close(); } catch { /* ignore */ } return; }
+                    db.onversionchange = () => { try { db.close(); } catch { /* ignore */ } };
+                    try {
+                        if (!db.objectStoreNames.contains('snapshots')) { db.close(); finish(false); return; }
+                        const tx = db.transaction('snapshots', 'readonly');
+                        const get = tx.objectStore('snapshots').get('bootstrap');
+                        tx.oncomplete = () => { db.close(); finish(!!get.result?.doc?.user); };
+                        tx.onerror = e => { e?.preventDefault?.(); db.close(); finish(false); };
+                        tx.onabort = () => { db.close(); finish(false); };
+                    } catch {
+                        try { db.close(); } catch { /* ignore */ }
+                        finish(false);
+                    }
+                };
+            } catch {
+                finish(false);
+            }
+        };
+
+        // Check database existence first when supported so signed-out visits skip opening and aborting a new DB.
+        if (typeof indexedDB.databases === 'function') {
+            indexedDB.databases()
+                .then(list => {
+                    if (settled) return;
+                    if (Array.isArray(list) && !list.some(d => d?.name === 'yap')) { finish(false); return; }
+                    openAndRead();
+                })
+                .catch(() => openAndRead());
+        } else {
+            openAndRead();
+        }
+    });
+}
+
+// Serve '/' from cache for signed-in users so bookmarks and legacy PWA installs paint without a network wait.
+// Signed-out visitors still hit the server so welcome pages and login redirects stay fresh.
+async function rootNavigation(request, clientId) {
+    const [signedIn, cached] = await Promise.all([
+        hasSignedInBootstrap(),
+        open(SHELL_CACHE).then(c => c.match('/login')).catch(() => null),
+    ]);
+    if (signedIn && cached) return cached;
+    return trackedFetch(clientId, request, true).catch(() => cached || Response.error());
 }
 
 // The stored page, or the server's when the install has not stored one yet (a first visit). The install is the only

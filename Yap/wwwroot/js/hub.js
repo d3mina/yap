@@ -27,8 +27,8 @@ export function deviceId() {
 
 // A direct WebSocket, without the negotiate round trip (one less per connect, docs/performance-notes.md 5.4). SignalR
 // has no fallback then: when the direct socket does not open, connect() builds the connection again with negotiation
-// and every transport, as before, and the page keeps that for the rest of its life. The admin's Sessions table shows
-// the transport in use (AD-25).
+// and every transport, and keeps that while the negotiated connection opens. When both fail, the next retry goes
+// direct again (see the catch in connect()). The admin's Sessions table shows the transport in use (AD-25).
 let negotiate = false;
 let connection = build();
 
@@ -44,8 +44,8 @@ function build() {
   c.on('reactions', (id, reactions) => store.setReactions(id, reactions));
   c.on('previews', (id, previews) => store.setPreviews(id, previews));
   c.on('typing', (channelId, username, on) => store.setTyping(channelId, username, on));
-  c.on('unread', (channelId, count) => store.setUnread(channelId, count));
-  c.on('presences', list => store.setPresences(list));   // one tick of changes, in order
+  c.on('unread', (channelId, count) => { if (c === connection && liveBuffer) liveBuffer.unreads.set(channelId, count); store.setUnread(channelId, count); });
+  c.on('presences', list => { if (c === connection && liveBuffer) liveBuffer.presences.push(...list); store.setPresences(list); });   // one tick of changes, in order
   c.on('profile', u => store.setUser(u));
   c.on('accountDeleted', username => store.removeUser(username));   // AD-40
   c.on('rooms', rooms => store.setRooms(rooms));
@@ -72,7 +72,13 @@ let runs = 0;                 // counts the runs of connect(), so that a run kno
 let lostAt = 0;        // the start of the reconnect wait (AD-26), see noteLost
 let visibleAt = 0;     // the tab's last return to visible
 let hiddenAt = 0;      // Date.now() when the tab went hidden: a wall clock, because performance.now() may stand still through a sleep
+let lastAliveAt = 0;   // Date.now() of the last server reply on this connection, to detect live background desktop tabs
+let probes = 0;        // cancels stale live-socket probes after a hide, close, or restart
+let probing = false;
+let needsVerify = false;
+let liveBuffer = null;   // live presence and unread events received while parallel bootstrap is in flight
 const SERVER_TIMEOUT_MS = 30_000;   // SignalR's default on both sides; nothing overrides it (Program.cs, the builder above)
+const ALIVE_WINDOW_MS = 75_000;     // hidden heartbeats run every 60 s, plus 15 s slack for jitter or slow RTT
 const connectedHooks = new Set();
 // The first connect of this load has applied its bootstrap, or the first try failed: the boot report waits for it
 // (AD-41), and the chat page waits for it before it calls a route unknown (the stored copy may not know a new room).
@@ -92,6 +98,11 @@ function bootstrapUrl() {
   return stamp ? `/api/bootstrap?emojiStamp=${encodeURIComponent(stamp)}` : '/api/bootstrap';
 }
 
+const fetchBootstrap = () => api.get(bootstrapUrl()).then(
+  value => ({ status: 'fulfilled', value }),
+  reason => ({ status: 'rejected', reason }),
+);
+
 // A hook runs after every connect, in parallel with the bootstrap request: the chat page re-opens its
 // conversation here, the sender posts the outbox (wire contract, "Bootstrap").
 export function onConnected(fn) { connectedHooks.add(fn); return () => connectedHooks.delete(fn); }
@@ -109,42 +120,78 @@ export async function connect() {
   clearTimeout(retryTimer);
   if (!navigator.onLine) { store.setConnection('offline'); scheduleRetry(); return; }   // the online event tries at once
   store.setConnection(everConnected ? 'reconnecting' : 'connecting');
-  try { await connection.start(); }
+
+  // Start GET /api/bootstrap alongside connection.start() so account data rides HTTP while the socket handshakes.
+  // A negotiate fallback starts a fresh fetch so a stalled direct attempt never applies a stale snapshot.
+  const bootstrapPromise = fetchBootstrap();
+  const c = connection;
+  const captured = { presences: [], unreads: new Map() };
+  liveBuffer = captured;
+  const clearBuffer = () => { if (liveBuffer === captured) liveBuffer = null; };
+  try { await c.start(); }
   catch (e) {
-    if (superseded()) return;
+    clearBuffer();
+    if (superseded() || c !== connection) return;
     if (/401|Unauthorized/.test(String(e?.message ?? e))) { signedOut(); return; }   // the cookie is dead: the login page, not a loop (AU-21)
     // The direct socket did not open: a dead cookie shows as a plain socket error here, and so does a proxy that
     // blocks WebSockets. The negotiated connection tells the two apart (a 401 above) or finds another transport.
     if (!negotiate) { negotiate = true; connection = build(); connect(); return; }
+    // Both attempts failed: the server or network is down, which says nothing about the transport.
+    // Reset the flag so the next retry goes direct again instead of paying negotiate on every later reconnect (E10).
+    negotiate = false; connection = build();
     if (!everConnected) settleFirst();   // the first try failed: whoever waits for the first sync goes on without it
     store.setConnectionFailed(true);   // the catching-up pill stops spinning (TL-39)
     store.setConnection(navigator.onLine ? (everConnected ? 'reconnecting' : 'connecting') : 'offline'); scheduleRetry(); return;
   }
-  if (superseded()) return;
+  if (superseded() || c !== connection) { clearBuffer(); return; }
   const wasReconnect = everConnected;
   everConnected = true;
   attempts = 0;
+  lastAliveAt = Date.now();
+  needsVerify = false;
   store.setConnection('connected');
   store.setConnectionFailed(false);
   if (!wasReconnect) performance.mark('socket');   // the boot report (AD-41): the first connect of the load
   retryFailedImages();   // emoji pictures that the CDN did not deliver while the network was poor (MR-15)
 
-  const results = await Promise.allSettled([
-    api.get(bootstrapUrl()),
-    ...[...connectedHooks].map(fn => fn()),
-  ]);
-  if (superseded()) return;   // the newest run applies its own bootstrap and settles the first sync
-  const bootstrap = results[0];
+  // Start connected hooks at once so openRoom goes on the wire and recent-emoji resets ownEmojiUses before applyBootstrap.
+  const hooks = Promise.allSettled([...connectedHooks].map(fn => fn()));
+  let bootstrap = await bootstrapPromise;
+  if (superseded()) { clearBuffer(); return; }
+  // If the early HTTP request failed during a brief server restart that ended before c.start(), fetch once now.
+  if (bootstrap.status === 'rejected') {
+    bootstrap = await fetchBootstrap();
+    if (superseded()) { clearBuffer(); return; }
+  }
+  clearBuffer();
   if (bootstrap.status === 'fulfilled') {
     if (bootstrap.value.user) {
-      const doc = bootstrap.value;
+      let doc = bootstrap.value;
+      // Merge live presence and unread events into the snapshot before applyBootstrap so early HTTP data never
+      // overwrites openRoom read clears or emits duplicate lobby join and leave lines.
+      const presence = { ...doc.presence };
+      if (doc.user.status !== 'invisible' && !presence[doc.user.username]) {
+        presence[doc.user.username] = doc.user.status === 'away' ? 'away' : 'online';
+      }
+      for (const { username, status } of captured.presences) {
+        if (status === 'offline') delete presence[username];
+        else presence[username] = status;
+      }
+      const unread = { ...doc.unread };
+      for (const [channelId, count] of captured.unreads) {
+        if (count > 0) unread[channelId] = count;
+        else delete unread[channelId];
+      }
+      doc = { ...doc, presence, unread };
       store.applyBootstrap(doc);
       saveBootstrap({ ...doc, emojiImages: store.state.emojiImages });   // the answer left the rules out when they matched (bootstrapUrl); the stored copy needs them
       beacon(doc.config);
       if (!wasReconnect && !performance.getEntriesByName('bootstrap', 'mark').length) performance.mark('bootstrap');   // the server's bootstrap of this load (AD-41); a first load marked it in main.js
     }
-    else signedOut();                      // the cookie died while we were away
+    else { signedOut(); if (!firstDone) settleFirst(); return; }   // the cookie died while we were away
   }
+  await hooks;
+  if (superseded()) return;   // the newest run settles the first sync and reports its own reconnect wait
   if (!firstDone) settleFirst();   // not `!wasReconnect`: the first run may have been superseded after it connected
   // Back in sync: the room is re-opened and the bootstrap applied. A reconnect nobody watched is nobody's wait.
   if (wasReconnect && lostAt && document.visibilityState === 'visible') report('reconnect', performance.now() - lostAt);
@@ -153,9 +200,15 @@ export async function connect() {
 
 function onClose(c) {
   if (c !== connection || stopped) return;   // a connection that restart() replaced: its late close is not ours
+  const wasProbing = probing;
+  probes++;
+  probing = false;
+  needsVerify = false;
   noteLost();
   store.setConnection(navigator.onLine ? 'reconnecting' : 'offline');
-  scheduleRetry();
+  // A dead socket discovered during a visibility probe reconnects at once instead of waiting 1 s for scheduleRetry.
+  if (wasProbing && document.visibilityState === 'visible' && navigator.onLine) { attempts = 0; connect(); }
+  else scheduleRetry();
 }
 
 // The reconnect wait (AD-26) starts when the person could notice the loss. After a short sleep the socket may be
@@ -172,7 +225,7 @@ function scheduleRetry() {
   clearTimeout(retryTimer);
   attempts++;
   const delay = Math.min(30_000, 1000 * 2 ** Math.min(attempts - 1, 5));   // 1, 2, 4, 8, 16, 30, 30 ... seconds
-  retryTimer = setTimeout(connect, delay);
+  retryTimer = setTimeout(() => connect(), delay);
 }
 
 // DNS forces the request over IPv4, so the server learns the v4 address of a client that connected over v6.
@@ -195,22 +248,61 @@ addEventListener('online', reconnectNow);
 // Closing it now shows the grey ring at once (SH-17) and lets the retry loop wait for `online`.
 addEventListener('offline', () => {
   if (stopped) return;
+  probes++;
+  probing = false;
   noteLost();
   store.setConnection('offline');
   if (connection.state !== signalR.HubConnectionState.Disconnected) connection.stop().catch(() => {});
 });
+
+// Check a background socket with a fast heartbeat instead of dropping live desktop sockets blindly.
+// Fall back to restart() when the heartbeat fails or exceeds the short probe window.
+function probeConnection() {
+  const c = connection;
+  const p = ++probes;
+  probing = true;
+  const timeoutMs = Math.min(4000, Math.max(1500, (lastVisibleRttMs ?? 500) * 4));
+  let timer = 0;
+  const finish = alive => {
+    clearTimeout(timer);
+    if (p !== probes) return;
+    probing = false;
+    if (alive) { needsVerify = false; return; }
+    if (stopped || c !== connection) return;
+    if (document.visibilityState === 'visible') restart();
+    else needsVerify = true;
+  };
+  timer = setTimeout(() => finish(false), timeoutMs);
+  beat().then(ok => finish(ok));
+}
+
+// One visibility handler coordinates reconnect checks and heartbeats so return sends at most one beat (PR-13, NT-07).
 document.addEventListener('visibilitychange', () => {
-  if (document.visibilityState !== 'visible') { hiddenAt = Date.now(); return; }
+  if (document.visibilityState !== 'visible') {
+    hiddenAt = Date.now();
+    // If the user leaves before a probe settles, verify again on the next return instead of reconnecting while hidden.
+    if (probing) { probes++; probing = false; needsVerify = true; }
+    beat();
+    return;
+  }
   visibleAt = performance.now();
+  lastInputAt = Date.now();   // return to the tab counts as input (PR-13)
   if (lostAt) lostAt = visibleAt;   // a loss noticed while hidden: the wait starts now (AD-26)
-  // After a background longer than the server's timeout the socket is dead and nobody has told the client: the
-  // server dropped it, and the client's own timer did not run while the page was frozen. Waiting for that timer
-  // costs up to 30 s of old rows. Drop the socket now and connect again. A desktop tab whose socket lived through
-  // the background pays one connect for it: the client cannot tell the two apart (docs/performance-notes.md, 4).
-  const longBackground = hiddenAt && Date.now() - hiddenAt > SERVER_TIMEOUT_MS;
+  const longBackground = (hiddenAt && Date.now() - hiddenAt > SERVER_TIMEOUT_MS) || needsVerify;
   hiddenAt = 0;
-  if (longBackground && !stopped && connection.state !== signalR.HubConnectionState.Disconnected) { restart(); return; }
+  if (longBackground && !stopped && connection.state !== signalR.HubConnectionState.Disconnected) {
+    // Desktop tabs keep running hidden heartbeats every 60 s; frozen phone apps miss them.
+    // Probe when a recent server reply exists and the browser is online; otherwise restart at once.
+    const recentBeat = lastAliveAt > 0 && Date.now() - lastAliveAt < ALIVE_WINDOW_MS;
+    if (navigator.onLine && connection.state === signalR.HubConnectionState.Connected && recentBeat) {
+      probeConnection();
+    } else {
+      restart();
+    }
+    return;
+  }
   reconnectNow();
+  beat();
 });
 
 // The connect at once, without the 30 s timeout and without the 1 s retry delay, on a fresh connection object. Not
@@ -219,6 +311,10 @@ document.addEventListener('visibilitychange', () => {
 // The old connection closes in the background, and onClose ignores it. Not the exported stop() either: that one is
 // the sign-out and blocks every later connect.
 function restart() {
+  if (stopped) return;
+  probes++;
+  probing = false;
+  needsVerify = false;
   clearTimeout(retryTimer);
   noteLost();   // the reconnect wait counts from this return (AD-26)
   const old = connection;
@@ -239,13 +335,18 @@ function signedOut() {
 export function stop() {
   stopped = true;
   runs++;   // a run of connect() that waits now must not go on, not even after resume()
+  probes++;
+  probing = false;
+  needsVerify = false;
+  lastAliveAt = 0;
+  liveBuffer = null;
   clearTimeout(retryTimer);
   store.setConnection('signedOut');
   connection.stop().catch(() => {});
 }
 
 // A new sign-in on the same page: the loop may run again.
-export function resume() { stopped = false; everConnected = false; attempts = 0; }
+export function resume() { stopped = false; everConnected = false; attempts = 0; lastAliveAt = 0; needsVerify = false; }
 
 // ---- calls ----
 
@@ -276,6 +377,7 @@ export function send(method, ...args) {
 
 let lastInputAt = Date.now();
 let lastRttMs = null;
+let lastVisibleRttMs = null;   // survives hidden heartbeats so probe timeouts still match a slow link's real RTT
 let samples = [];
 let ticks = 0;
 
@@ -393,15 +495,25 @@ export async function reportLoad() {
 const idleSeconds = () => Math.round((Date.now() - lastInputAt) / 1000);
 
 async function beat() {
-  if (!connected()) return;
+  if (!connected()) return false;
+  const c = connection;
   const visible = document.visibilityState === 'visible';
   const batch = samples; samples = [];
   const started = performance.now();
   try {
-    await connection.invoke('heartbeat', visible, idleSeconds(), lastRttMs, batch.length ? batch : null);
+    await c.invoke('heartbeat', visible, idleSeconds(), lastRttMs, batch.length ? batch : null);
+    if (c !== connection) return false;
+    lastAliveAt = Date.now();
     // A hidden tab's timers are throttled, so its round trip measures the throttle, not the wire: no sample.
-    lastRttMs = visible ? Math.round(performance.now() - started) : null;
-  } catch { /* the connection is going down; onclose follows */ }
+    const rtt = visible ? Math.round(performance.now() - started) : null;
+    lastRttMs = rtt;
+    if (rtt !== null) lastVisibleRttMs = rtt;
+    return true;
+  } catch {
+    // Keep unsent latency samples if the socket died before the heartbeat left.
+    if (batch.length && samples.length < 50) samples.unshift(...batch.slice(0, 50 - samples.length));
+    return false;
+  }
 }
 
 setInterval(() => {
@@ -417,15 +529,6 @@ function noteInput() {
   if (wasIdle) beat();
 }
 for (const type of ['pointerdown', 'pointermove', 'keydown', 'touchstart', 'wheel']) document.addEventListener(type, noteInput, { capture: true, passive: true });
-
-// A beat on every visibility change, so the server's view of the tab is current within one round trip.
-// The server reads it for unread counts (a hidden tab is not reading, NT-07), for push (a message to a hidden
-// tab needs one) and for the away sweep. Without this a hidden tab is reported at the next 60 s tick.
-// A return to the tab also counts as input (PR-13); the stamp is set here, not via noteInput, so one beat goes out.
-document.addEventListener('visibilitychange', () => {
-  if (document.visibilityState === 'visible') lastInputAt = Date.now();
-  beat();
-});
 
 // The person is looking at the open conversation (NT-07): the page is visible, the account is not away (chosen or
 // automatic, PR-24), and this device saw input within five minutes (PR-10). The server learns of this device's

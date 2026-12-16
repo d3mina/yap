@@ -66,11 +66,16 @@ export async function recordEditedEmojis(before, after) {
   } catch (e) { console.warn('recordEditedEmojis', e); }
 }
 
+// Start the disk read early at boot so it runs alongside loadBootstrap and loadDrafts (C1-52).
+export function prefetchPendingEmojis() {
+  return db.get(db.STORES.kv, PENDING_KEY).catch(() => null);
+}
+
 // Called once by main.js after applyBootstrap of the stored copy, rather than in hub.connect(), so reconnect
 // retries never wait on disk and no await stands between connect()'s state check and connection.start().
-export async function restorePendingEmojis() {
+export async function restorePendingEmojis(prefetched = null) {
   try {
-    const stored = await db.get(db.STORES.kv, PENDING_KEY);
+    const stored = await (prefetched ?? db.get(db.STORES.kv, PENDING_KEY));
     if (!Array.isArray(stored) || !stored.length || !store.state.user) return;
     pendingEmojis = store.compactEmojis([...stored, ...pendingEmojis]);
     store.recordRecentEmojis(pendingEmojis);              // also adds them to ownEmojiUses if connect() started already

@@ -41,6 +41,15 @@ export let current = parse(location.pathname + location.hash);   // the hash pic
 
 export function onRoute(fn) { handler = fn; }
 
+// Peek at the route start() will open without consuming FRESH_LOAD_TO, so main.js can start boot reads and imports early.
+export function peekRoute() {
+  const initial = parse(location.pathname + location.hash);
+  if (initial.path !== '/') return initial;
+  let fresh = null;
+  try { fresh = sessionStorage.getItem(FRESH_LOAD_TO); } catch { /* private mode */ }
+  return parse(fresh || read(LAST_ROUTE) || '/lobby');
+}
+
 // '/' means "where I was" (SH-43). The URL is rewritten so a reload lands on the same conversation.
 export function start() {
   current = parse(location.pathname + location.hash);   // main.js rewrites the installed app's launch address to '/' before this
