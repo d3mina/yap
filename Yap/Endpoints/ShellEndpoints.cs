@@ -64,6 +64,13 @@ public static class ShellEndpoints
         {
             app.MapGet(route, (HttpContext http, ClaimsPrincipal principal, ServerConfig config, UserActionLogService log, RegistrationGateService gate) =>
             {
+                if (route == "/")
+                {
+                    // '/' returns the welcome page when signed out and the shell when signed in, so caches must revalidate per cookie.
+                    http.Response.Headers.CacheControl = "private, no-cache";
+                    http.Response.Headers.Append(HeaderNames.Vary, HeaderNames.Cookie);
+                }
+
                 // A signed-out visitor at the root gets the welcome page when the deployment has one (AD-36).
                 // Keep no ETag here so the welcome page never matches the shell ETag on '/'.
                 if (route == "/" && !principal.IsSignedIn() && config.WelcomePageEnabled
@@ -79,7 +86,8 @@ public static class ShellEndpoints
                         info: route == "/login" && gate.RegistrationClosed ? "registration_closed" : null,
                         ip: IpHelper.GetClientIp(http), userAgent: http.Request.Headers.UserAgent.ToString());
 
-                http.Response.Headers.CacheControl = "no-cache";   // always revalidate: the service worker, not the HTTP cache, serves the shell
+                if (route != "/")
+                    http.Response.Headers.CacheControl = "no-cache";   // always revalidate: the service worker, not the HTTP cache, serves the shell
                 // Results.Bytes returns 304 with no body when If-None-Match matches the ETag.
                 var (body, etag) = Shell();
                 return Results.Bytes(body, "text/html; charset=utf-8", entityTag: etag);

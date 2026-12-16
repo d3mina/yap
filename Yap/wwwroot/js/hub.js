@@ -32,27 +32,92 @@ export function deviceId() {
 let negotiate = false;
 let connection = build();
 
+function recordLive(c, fn) {
+  if (c === connection && liveBuffer) liveBuffer.push(fn);
+}
+
+function touchDocDm(d, channelId, timestamp) {
+  if (!channelId || !timestamp) return;
+  const dm = d.dms.find(x => x.channelId === channelId);
+  if (dm && (dm.lastMessageAt ?? '') < timestamp) {
+    d.dms = d.dms.map(x => x.channelId === channelId ? { ...x, lastMessageAt: timestamp } : x);
+  }
+}
+
+function applyDocUser(d, u) {
+  const i = d.users.findIndex(x => x.username === u.username);
+  if (i >= 0) d.users[i] = u; else d.users.push(u);
+  if (u.username === d.user.username) {
+    Object.assign(d.user, { displayName: u.displayName, avatarUrl: u.avatarUrl, bio: u.bio, location: u.location });
+  }
+}
+
+function removeDocUser(d, username) {
+  const dm = d.dms.find(x => x.partner === username);
+  d.users = d.users.filter(x => x.username !== username);
+  delete d.presence[username];
+  d.dms = d.dms.filter(x => x !== dm);
+  if (dm) delete d.unread[dm.channelId];
+}
+
+function mergeDocMe(d, partial) {
+  const { mutes, emoji, ...account } = partial;
+  if (mutes) d.mutes = mutes;
+  if (emoji) d.emoji = { ...d.emoji, ...emoji };
+  if (Object.keys(account).length) Object.assign(d.user, account);
+}
+
+function mergeLiveEvents(doc, captured) {
+  const d = {
+    ...doc,
+    user: { ...doc.user },
+    rooms: [...doc.rooms],
+    users: [...doc.users],
+    presence: { ...doc.presence },
+    dms: [...doc.dms],
+    unread: { ...doc.unread },
+    mutes: doc.mutes ? { ...doc.mutes, channels: { ...doc.mutes.channels } } : doc.mutes,
+    emoji: doc.emoji ? { ...doc.emoji } : doc.emoji,
+    favoriteGifIds: [...doc.favoriteGifIds],
+  };
+  if (d.user.status !== 'invisible' && !d.presence[d.user.username]) {
+    d.presence[d.user.username] = d.user.status === 'away' ? 'away' : 'online';
+  }
+  for (const apply of captured) apply(d);
+  return d;
+}
+
 function build() {
   const c = new signalR.HubConnectionBuilder()
     .withUrl(`/hub?device=${deviceId()}${installed() ? '&pwa=1' : ''}`,   // pwa: the admin's Installed badge (AD-05)
       negotiate ? {} : { skipNegotiation: true, transport: signalR.HttpTransportType.WebSockets })
     .configureLogging(signalR.LogLevel.Warning)
     .build();
-  c.on('message', m => { if (!m.kind) store.touchDm(m.channelId, m.timestamp); store.changed('incoming', m); store.addMessage(m); });   // 'incoming' feeds the sound (NT-13); the title reads the unread counts (notify.js)
+  c.on('message', m => {
+    if (!m.kind) { recordLive(c, d => touchDocDm(d, m.channelId, m.timestamp)); store.touchDm(m.channelId, m.timestamp); }
+    store.changed('incoming', m);
+    store.addMessage(m);
+  });   // 'incoming' feeds the sound (NT-13); the title reads the unread counts (notify.js)
   c.on('messageEdited', m => store.replaceMessage(m));
   c.on('messageDeleted', (channelId, id) => store.removeMessage(channelId, id));
   c.on('reactions', (id, reactions) => store.setReactions(id, reactions));
   c.on('previews', (id, previews) => store.setPreviews(id, previews));
   c.on('typing', (channelId, username, on) => store.setTyping(channelId, username, on));
-  c.on('unread', (channelId, count) => { if (c === connection && liveBuffer) liveBuffer.unreads.set(channelId, count); store.setUnread(channelId, count); });
-  c.on('presences', list => { if (c === connection && liveBuffer) liveBuffer.presences.push(...list); store.setPresences(list); });   // one tick of changes, in order
-  c.on('profile', u => store.setUser(u));
-  c.on('accountDeleted', username => store.removeUser(username));   // AD-40
-  c.on('rooms', rooms => store.setRooms(rooms));
+  c.on('unread', (channelId, count) => {
+    recordLive(c, d => { if (count > 0) d.unread[channelId] = count; else delete d.unread[channelId]; });
+    store.setUnread(channelId, count);
+  });
+  c.on('presences', list => {
+    recordLive(c, d => { for (const { username, status } of list) { if (status === 'offline') delete d.presence[username]; else d.presence[username] = status; } });
+    store.setPresences(list);
+  });   // one tick of changes, in order
+  c.on('profile', u => { recordLive(c, d => applyDocUser(d, u)); store.setUser(u); });
+  c.on('accountDeleted', username => { recordLive(c, d => removeDocUser(d, username)); store.removeUser(username); });   // AD-40
+  c.on('rooms', rooms => { recordLive(c, d => { d.rooms = [...rooms]; }); store.setRooms(rooms); });
   c.on('pins', (channelId, pins) => store.setPins(channelId, pins));
-  c.on('dm', dm => store.addDm(dm));
-  c.on('me', partial => store.mergeMe(partial));
-  c.on('gifFavorites', ids => store.setFavoriteGifs(ids));
+  c.on('dm', dm => { recordLive(c, d => { d.dms = [dm, ...d.dms.filter(x => x.channelId !== dm.channelId)]; }); store.addDm(dm); });
+  c.on('me', partial => { recordLive(c, d => mergeDocMe(d, partial)); store.mergeMe(partial); });
+  c.on('gifFavorites', ids => { recordLive(c, d => { d.favoriteGifIds = [...ids]; }); store.setFavoriteGifs(ids); });
   c.on('pending', list => store.setRegistrations(list));
   c.on('gifImport', progress => store.changed('gifImport', progress));   // the library manager shows it (ST-22)
   c.on('signedOut', () => signedOut());
@@ -73,12 +138,17 @@ let lostAt = 0;        // the start of the reconnect wait (AD-26), see noteLost
 let visibleAt = 0;     // the tab's last return to visible
 let hiddenAt = 0;      // Date.now() when the tab went hidden: a wall clock, because performance.now() may stand still through a sleep
 let lastAliveAt = 0;   // Date.now() of the last server reply on this connection, to detect live background desktop tabs
+let lastBeatAt = 0;    // Date.now() when the last heartbeat started, so 1-minute throttled background ticks always send a beat
+let lastTickAt = 0;    // Date.now() of the last 10 s timer callback, to detect a frozen page between 30 s and 90 s hidden
+let hiddenMaxGapMs = 0;
 let probes = 0;        // cancels stale live-socket probes after a hide, close, or restart
 let probing = false;
 let needsVerify = false;
-let liveBuffer = null;   // live presence and unread events received while parallel bootstrap is in flight
+let liveBuffer = null;   // ordered doc transforms for hub events received while GET /api/bootstrap downloads
 const SERVER_TIMEOUT_MS = 30_000;   // SignalR's default on both sides; nothing overrides it (Program.cs, the builder above)
-const ALIVE_WINDOW_MS = 75_000;     // hidden heartbeats run every 60 s, plus 15 s slack for jitter or slow RTT
+const ALIVE_WINDOW_MS = 90_000;     // matches PresenceService.HeartbeatStale (90 s): 60 s aligned background tick plus RTT slack
+const HIDDEN_BEAT_MS = 55_000;      // under 60 s so 1-minute aligned background wake-ups never miss by a few milliseconds
+const FREEZE_GAP_MS = 25_000;       // a 10 s timer gap this wide without a post-hide beat reply means the page froze
 const connectedHooks = new Set();
 // The first connect of this load has applied its bootstrap, or the first try failed: the boot report waits for it
 // (AD-41), and the chat page waits for it before it calls a route unknown (the stored copy may not know a new room).
@@ -121,11 +191,10 @@ export async function connect() {
   if (!navigator.onLine) { store.setConnection('offline'); scheduleRetry(); return; }   // the online event tries at once
   store.setConnection(everConnected ? 'reconnecting' : 'connecting');
 
-  // Start GET /api/bootstrap alongside connection.start() so account data rides HTTP while the socket handshakes.
-  // A negotiate fallback starts a fresh fetch so a stalled direct attempt never applies a stale snapshot.
-  const bootstrapPromise = fetchBootstrap();
+  // Arm liveBuffer before c.start() so events that arrive with the handshake response are captured too.
+  // Request GET /api/bootstrap after c.start() registers the hub session (wire-contract.md), so no broadcast occurs before registration.
   const c = connection;
-  const captured = { presences: [], unreads: new Map() };
+  const captured = [];
   liveBuffer = captured;
   const clearBuffer = () => { if (liveBuffer === captured) liveBuffer = null; };
   try { await c.start(); }
@@ -147,48 +216,30 @@ export async function connect() {
   const wasReconnect = everConnected;
   everConnected = true;
   attempts = 0;
-  lastAliveAt = Date.now();
+  const connectedAt = Date.now();
+  lastAliveAt = connectedAt;
+  lastBeatAt = connectedAt;
   needsVerify = false;
   store.setConnection('connected');
   store.setConnectionFailed(false);
   if (!wasReconnect) performance.mark('socket');   // the boot report (AD-41): the first connect of the load
   retryFailedImages();   // emoji pictures that the CDN did not deliver while the network was poor (MR-15)
 
-  // Start connected hooks at once so openRoom goes on the wire and recent-emoji resets ownEmojiUses before applyBootstrap.
+  // Start GET /api/bootstrap and connectedHooks in parallel once the hub session is registered.
+  const bootstrapPromise = fetchBootstrap();
   const hooks = Promise.allSettled([...connectedHooks].map(fn => fn()));
-  let bootstrap = await bootstrapPromise;
+  const bootstrap = await bootstrapPromise;
   if (superseded()) { clearBuffer(); return; }
-  // If the early HTTP request failed during a brief server restart that ended before c.start(), fetch once now.
-  if (bootstrap.status === 'rejected') {
-    bootstrap = await fetchBootstrap();
-    if (superseded()) { clearBuffer(); return; }
-  }
   clearBuffer();
   if (bootstrap.status === 'fulfilled') {
     if (bootstrap.value.user) {
-      let doc = bootstrap.value;
-      // Merge live presence and unread events into the snapshot before applyBootstrap so early HTTP data never
-      // overwrites openRoom read clears or emits duplicate lobby join and leave lines.
-      const presence = { ...doc.presence };
-      if (doc.user.status !== 'invisible' && !presence[doc.user.username]) {
-        presence[doc.user.username] = doc.user.status === 'away' ? 'away' : 'online';
-      }
-      for (const { username, status } of captured.presences) {
-        if (status === 'offline') delete presence[username];
-        else presence[username] = status;
-      }
-      const unread = { ...doc.unread };
-      for (const [channelId, count] of captured.unreads) {
-        if (count > 0) unread[channelId] = count;
-        else delete unread[channelId];
-      }
-      doc = { ...doc, presence, unread };
+      const doc = mergeLiveEvents(bootstrap.value, captured);
       store.applyBootstrap(doc);
       saveBootstrap({ ...doc, emojiImages: store.state.emojiImages });   // the answer left the rules out when they matched (bootstrapUrl); the stored copy needs them
       beacon(doc.config);
       if (!wasReconnect && !performance.getEntriesByName('bootstrap', 'mark').length) performance.mark('bootstrap');   // the server's bootstrap of this load (AD-41); a first load marked it in main.js
     }
-    else { signedOut(); if (!firstDone) settleFirst(); return; }   // the cookie died while we were away
+    else { signedOut(); return; }   // the cookie died while we were away; signedOut() settles firstSync
   }
   await hooks;
   if (superseded()) return;   // the newest run settles the first sync and reports its own reconnect wait
@@ -204,6 +255,8 @@ function onClose(c) {
   probes++;
   probing = false;
   needsVerify = false;
+  lastAliveAt = 0;
+  lastBeatAt = 0;
   noteLost();
   store.setConnection(navigator.onLine ? 'reconnecting' : 'offline');
   // A dead socket discovered during a visibility probe reconnects at once instead of waiting 1 s for scheduleRetry.
@@ -278,23 +331,31 @@ function probeConnection() {
 
 // One visibility handler coordinates reconnect checks and heartbeats so return sends at most one beat (PR-13, NT-07).
 document.addEventListener('visibilitychange', () => {
+  const now = Date.now();
   if (document.visibilityState !== 'visible') {
-    hiddenAt = Date.now();
+    hiddenAt = now;
+    lastTickAt = now;
+    hiddenMaxGapMs = 0;
     // If the user leaves before a probe settles, verify again on the next return instead of reconnecting while hidden.
     if (probing) { probes++; probing = false; needsVerify = true; }
     beat();
     return;
   }
   visibleAt = performance.now();
-  lastInputAt = Date.now();   // return to the tab counts as input (PR-13)
+  lastInputAt = now;   // return to the tab counts as input (PR-13)
   if (lostAt) lostAt = visibleAt;   // a loss noticed while hidden: the wait starts now (AD-26)
-  const longBackground = (hiddenAt && Date.now() - hiddenAt > SERVER_TIMEOUT_MS) || needsVerify;
+  const wasHiddenAt = hiddenAt;
+  const maxGap = wasHiddenAt > 0 && lastTickAt > 0 ? Math.max(hiddenMaxGapMs, now - lastTickAt) : 0;
+  const longBackground = (wasHiddenAt > 0 && now - wasHiddenAt > SERVER_TIMEOUT_MS) || needsVerify;
   hiddenAt = 0;
+  hiddenMaxGapMs = 0;
+  lastTickAt = now;
   if (longBackground && !stopped && connection.state !== signalR.HubConnectionState.Disconnected) {
-    // Desktop tabs keep running hidden heartbeats every 60 s; frozen phone apps miss them.
-    // Probe when a recent server reply exists and the browser is online; otherwise restart at once.
-    const recentBeat = lastAliveAt > 0 && Date.now() - lastAliveAt < ALIVE_WINDOW_MS;
-    if (navigator.onLine && connection.state === signalR.HubConnectionState.Connected && recentBeat) {
+    // Awake desktop tabs either tick without a 25 s gap or finish a hidden beat at least 10 s after hide.
+    // Frozen phone apps miss both checks, so hub.js skips the probe wait and restarts at once.
+    const recentBeat = lastAliveAt > 0 && now - lastAliveAt < ALIVE_WINDOW_MS;
+    const stayedAwake = recentBeat && (wasHiddenAt === 0 || maxGap < FREEZE_GAP_MS || lastAliveAt >= wasHiddenAt + 10_000);
+    if (navigator.onLine && connection.state === signalR.HubConnectionState.Connected && stayedAwake) {
       probeConnection();
     } else {
       restart();
@@ -315,6 +376,8 @@ function restart() {
   probes++;
   probing = false;
   needsVerify = false;
+  lastAliveAt = 0;
+  lastBeatAt = 0;
   clearTimeout(retryTimer);
   noteLost();   // the reconnect wait counts from this return (AD-26)
   const old = connection;
@@ -339,14 +402,27 @@ export function stop() {
   probing = false;
   needsVerify = false;
   lastAliveAt = 0;
+  lastBeatAt = 0;
+  lastTickAt = 0;
+  hiddenMaxGapMs = 0;
   liveBuffer = null;
   clearTimeout(retryTimer);
+  if (!firstDone) settleFirst();
   store.setConnection('signedOut');
   connection.stop().catch(() => {});
 }
 
 // A new sign-in on the same page: the loop may run again.
-export function resume() { stopped = false; everConnected = false; attempts = 0; lastAliveAt = 0; needsVerify = false; }
+export function resume() {
+  stopped = false;
+  everConnected = false;
+  attempts = 0;
+  lastAliveAt = 0;
+  lastBeatAt = 0;
+  lastTickAt = 0;
+  hiddenMaxGapMs = 0;
+  needsVerify = false;
+}
 
 // ---- calls ----
 
@@ -379,7 +455,6 @@ let lastInputAt = Date.now();
 let lastRttMs = null;
 let lastVisibleRttMs = null;   // survives hidden heartbeats so probe timeouts still match a slow link's real RTT
 let samples = [];
-let ticks = 0;
 
 // Exposes the latest visible heartbeat round-trip time in ms for upload speed estimation (network.js).
 export const lastRtt = () => lastRttMs;
@@ -500,6 +575,7 @@ async function beat() {
   const visible = document.visibilityState === 'visible';
   const batch = samples; samples = [];
   const started = performance.now();
+  lastBeatAt = Date.now();
   try {
     await c.invoke('heartbeat', visible, idleSeconds(), lastRttMs, batch.length ? batch : null);
     if (c !== connection) return false;
@@ -510,6 +586,7 @@ async function beat() {
     if (rtt !== null) lastVisibleRttMs = rtt;
     return true;
   } catch {
+    if (c === connection) lastBeatAt = 0;
     // Keep unsent latency samples if the socket died before the heartbeat left.
     if (batch.length && samples.length < 50) samples.unshift(...batch.slice(0, 50 - samples.length));
     return false;
@@ -517,8 +594,11 @@ async function beat() {
 }
 
 setInterval(() => {
-  ticks++;
-  if (document.visibilityState === 'visible' || ticks % 6 === 0) beat();
+  const now = Date.now();
+  if (hiddenAt > 0 && lastTickAt > 0) hiddenMaxGapMs = Math.max(hiddenMaxGapMs, now - lastTickAt);
+  lastTickAt = now;
+  // Check wall-clock elapsed time so 1-minute throttled background wake-ups still send a beat every minute.
+  if (document.visibilityState === 'visible' || now - lastBeatAt >= HIDDEN_BEAT_MS) beat();
 }, 10_000);
 
 // Input ends an idle away at once (PR-13): a beat goes out when input follows a long pause, instead of
