@@ -1,7 +1,7 @@
 // Forward dialog. Pick people or writable rooms and queue a normal copy of the message.
 // Media links to the existing server upload or GIF entry, so no files upload again.
 
-import { state, on, displayName, isReadOnly } from '../store.js';
+import { state, on, displayName, isReadOnly, visiblePeople } from '../store.js';
 import { clone, el, replace } from '../render/dom.js';
 import { inline } from '../render/text.js';
 import { avatar } from '../render/avatar.js';
@@ -87,7 +87,8 @@ function buildTargets() {
       current: openChannel === r.id,
     }));
 
-  const people = Object.values(state.users)
+  const people = visiblePeople()
+    .map(username => state.users[username])
     .filter(u => u.username !== me && !u.isBot)
     .map(u => {
       const dm = dmOf[u.username];
@@ -192,7 +193,7 @@ export function openForward(rowNode, m, { onForwarded } = {}) {
     clearBtn.hidden = !query;
     const { rooms, people } = currentTargets;
 
-    // Remove selections whose account or writable room disappeared while the dialog stayed open.
+    // Remove selections that left the available list while the dialog stayed open.
     const valid = new Map([...rooms, ...people].map(t => [t.key, t]));
     for (const key of [...selected.keys()]) {
       if (valid.has(key)) selected.set(key, valid.get(key));
