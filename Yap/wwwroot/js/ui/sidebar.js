@@ -2,7 +2,7 @@
 // that scrolls. Under the sidebar tier it slides in over the conversation. frame.js mounts it with the frame and
 // opens it from the header.
 
-import { state, on, displayName, isMuted, showsBell, dmByChannel, lobby, onlineCount } from '../store.js';
+import { state, on, displayName, isMuted, showsBell, dmByChannel, lobby, onlineCount, visiblePeople } from '../store.js';
 import { clone, replace, classes } from '../render/dom.js';
 import { inline, pick } from '../render/text.js';
 import * as overlays from './overlays.js';
@@ -32,9 +32,12 @@ function wireSidebarFade(sidebar) {
 }
 
 // The order of SH-30: admins, the bot, the user, then everyone else by unread DMs, online, recent DM, name.
-function peopleNames(dmOf) {
+function peopleNames() {
   const me = state.user.username;
-  return [...new Set([...Object.keys(state.presence), ...Object.keys(dmOf), me])].filter(n => state.users[n] || n === me);
+  const names = visiblePeople();
+  // Keep the user's own row visible even when invisible or before state.users holds their entry.
+  if (!names.includes(me)) names.push(me);
+  return names;
 }
 
 function peopleInOrder(names, dmOf) {
@@ -155,7 +158,7 @@ export function Sidebar(frame, profile) {
     if (!live || !state.user) return;
     const dmOf = Object.fromEntries(state.dms.map(d => [d.partner, d]));
     const openDm = state.open && dmByChannel(state.open.channelId);
-    const names = peopleNames(dmOf);
+    const names = peopleNames();
     const sig = peopleSignature(names, dmOf, openDm);
     if (sig === peopleSig) return;
     peopleSig = sig;

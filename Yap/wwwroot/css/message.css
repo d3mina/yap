@@ -1004,13 +1004,12 @@
     align-self: center;
 }
 
-/* Quick reaction and grey icon buttons (picker, edit, more, reply, forward) */
+/* Quick reaction and grey icon buttons (picker, edit, more, reply) */
 .quick-reaction,
 .action-picker,
 .action-edit,
 .action-more,
-.action-reply,
-.action-forward {
+.action-reply {
     display: flex;
     align-items: center;
     justify-content: center;
@@ -1020,8 +1019,7 @@
 .action-picker:hover,
 .action-edit:hover,
 .action-more:hover,
-.action-reply:hover,
-.action-forward:hover {
+.action-reply:hover {
     background: var(--bg-primary);
     color: var(--text-primary);
 }

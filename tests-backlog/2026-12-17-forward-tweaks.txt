@@ -1,0 +1,14 @@
+Change: Keep the Forward action only in the More menu and limit forward dialog people to sidebar-visible users (online, away, or existing DM partners).
+Preconditions: Five accounts (User A, online User B without a DM, away User C without a DM, offline or invisible User D with an existing DM with User A, and offline or invisible User E without a DM with User A), plus one public room with a sent message.
+User Flow:
+1. User A hovers a sent message in the public room on desktop and inspects the quick action bar.
+2. User A opens the More menu on that message and clicks Forward Message.
+3. User A checks the people list and also types User E's name in the search field.
+4. User A opens the same flow on a phone viewport (390x844) by tapping the message, then opening the More menu and tapping Forward Message.
+Expected Result:
+- The quick action bar shows no Forward icon next to Reply on desktop or phone.
+- Forward Message remains available inside the expanded More menu for forwardable sent messages on desktop and phone.
+- The forward dialog lists User B (online), User C (away), and User D (offline or invisible with an existing DM).
+- The forward dialog does not list User E (offline or invisible without an existing DM), even when User A searches for User E.
+Edge Cases:
+- If User B becomes invisible or goes offline while the forward dialog is open (and has no DM with User A), User B drops from the list and from the active selection.

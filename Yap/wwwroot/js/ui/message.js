@@ -423,7 +423,7 @@ export function redrawQuickReactions() {
 function renderActions(rowNode, m) {
   const bar = rowNode.querySelector('.message-actions');
   const quick = bar.querySelector('.quick-reactions');
-  if (m.pending) { quick.remove(); bar.querySelector('.action-divider').remove(); bar.querySelector('.action-picker').remove(); bar.querySelector('.action-reply').remove(); bar.querySelector('.action-forward').remove(); }
+  if (m.pending) { quick.remove(); bar.querySelector('.action-divider').remove(); bar.querySelector('.action-picker').remove(); bar.querySelector('.action-reply').remove(); }
   else {
     quickFillers.set(rowNode, () => {
       quick.replaceChildren();
@@ -437,9 +437,6 @@ function renderActions(rowNode, m) {
     });
     bar.querySelector('.action-picker').addEventListener('click', e => openReactionPicker(rowNode, m, e.currentTarget));
     bar.querySelector('.action-reply').addEventListener('click', () => document.dispatchEvent(new CustomEvent('yap:reply', { detail: m })));   // IB-49
-    const forward = bar.querySelector('.action-forward');
-    if (canForward(m)) forward.addEventListener('click', () => openForward(live(rowNode), m, { onForwarded: hideTouched }));
-    else forward.remove();
   }
   const firstGif = m.gifs[0];
   const star = bar.querySelector('.action-gif-fav');

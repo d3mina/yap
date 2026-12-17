@@ -540,6 +540,14 @@ export function showsBell(channelId) {
 // The people online, for the sidebar's heading (SH-28). Invisible people are absent from the map (PR-05).
 export const onlineCount = () => Object.keys(state.presence).length;
 
+// Return usernames that are online, away, or existing DM partners.
+// The server omits invisible users from state.presence (PR-05). Both the sidebar and the forward dialog use this list.
+export function visiblePeople() {
+  const names = new Set(Object.keys(state.presence));
+  for (const dm of state.dms) names.add(dm.partner);
+  return [...names].filter(n => state.users[n]);
+}
+
 // The mailbox leaves out the open conversation (SH-09); the app badge counts it too (NT-11).
 export function unreadTotal({ exceptOpen = false } = {}) {
   let total = 0;
