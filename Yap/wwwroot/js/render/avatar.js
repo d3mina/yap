@@ -2,6 +2,7 @@
 // from the username with the same hash as the old server helper, so every reader sees the same pair.
 
 import { clone } from './dom.js';
+import { imageFailed } from './text.js';
 
 const GRADIENTS = [
   ['#667eea', '#764ba2'], ['#f093fb', '#f5576c'], ['#4facfe', '#00f2fe'], ['#43e97b', '#38f9d7'], ['#fa709a', '#fee140'],
@@ -26,13 +27,33 @@ export function avatar(username, pictureUrl, size = 'medium', title = username) 
   node.title = title ?? '';   // the display name where the caller has it (MR-07 wording)
   const img = node.querySelector('.avatar-image');
   const initials = node.querySelector('.avatar-initials');
+  const letter = username ? username[0].toUpperCase() : '?';
   if (pictureUrl) {
-    img.src = pictureUrl; img.alt = username ?? ''; img.hidden = false;
+    // Keep .avatar-initials out of the DOM unless the image fails: frame.css adds a white ring to .avatar:has(.avatar-initials).
     initials.remove();
+    img.addEventListener('error', event => {
+      img.hidden = true;
+      if (!initials.isConnected) {
+        node.style.background = gradient(username);
+        initials.textContent = letter;
+        node.append(initials);
+      }
+      imageFailed(event);
+    });
+    img.addEventListener('load', () => {
+      img.hidden = false;
+      if (initials.isConnected) {
+        initials.remove();
+        node.style.background = '';
+      }
+    });
+    img.alt = username ?? '';
+    img.hidden = false;
+    img.src = pictureUrl;
   } else {
     img.remove();
     node.style.background = gradient(username);
-    initials.textContent = username ? username[0].toUpperCase() : '?';
+    initials.textContent = letter;
   }
   return node;
 }

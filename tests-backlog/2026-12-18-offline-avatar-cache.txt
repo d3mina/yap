@@ -1,0 +1,21 @@
+Change: Cache user profile pictures on the client for offline viewing, prune replaced avatar versions, and show an initials fallback with reconnect retry when an avatar cannot load.
+Preconditions: Two signed-in users (Alice and Bob) on a clean browser profile. Both users upload profile pictures and send messages in the lobby.
+User Flow:
+1. Open the lobby as Bob on a fresh browser context online and wait for both avatars to appear.
+2. Switch the browser offline and reload the app root on desktop (1280 px wide).
+3. Open Settings while offline, expand DEBUG INFO, and inspect the cached file groups.
+4. Resize the viewport to phone width (390 px), return to the lobby, open the sidebar, and open Alice's profile card while offline.
+5. Switch back online. Have Alice upload a new profile picture, wait for Bob's lobby to show the new picture, switch Bob offline, and reload.
+6. Switch back online, open Settings DEBUG INFO, clear the Avatars cache group, clear the browser HTTP cache, switch offline, and open the lobby.
+7. Switch back online while staying on the lobby page without reloading.
+8. Sign out as Bob and check the browser Cache Storage.
+Expected Result:
+- After going offline in step 2, both Alice's and Bob's profile pictures appear in the lobby timeline with zero broken images.
+- In step 3, Settings displays Bob's profile picture, and DEBUG INFO lists an Avatars group with 2 cached files and a Clear button.
+- In step 4, Alice's profile card on the phone viewport displays her profile picture offline.
+- In step 5, the new picture from Alice replaces her previous cached version (still 2 files total), and the new picture appears after an offline reload.
+- In step 6, uncached profile pictures show each user's colored initial circle offline instead of a broken image icon.
+- In step 7, returning online automatically replaces the initial circles with the real profile pictures without a page reload.
+- In step 8, signing out removes the Avatars cache from the device.
+Edge Cases: A fresh first visit (before a reload) still keeps the avatars on screen available for the very next offline load. Legacy unversioned profile picture URLs keep a short HTTP cache lifetime with background revalidation, while versioned profile picture URLs carry immutable HTTP caching.
+Bug Repro: Before this change, profile pictures bypassed client offline caching and expired from the HTTP cache after 5 minutes. Opening Yap offline showed broken or blank avatar circles in the timeline, Settings, and profile cards.

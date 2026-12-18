@@ -101,6 +101,24 @@ if ('serviceWorker' in navigator) {
   navigator.serviceWorker.addEventListener('message', e => {
     if (e.data?.type === 'NOTIFICATION_CLICK' && typeof e.data.url === 'string') router.navigate(e.data.url);   // NT-28
   });
+  navigator.serviceWorker.addEventListener('controllerchange', warmRenderedAvatars);
+}
+
+// Seed AVATAR_CACHE with avatars already on screen and the signed-in user's own avatar after the worker
+// takes control, so an immediate offline reload after first install still shows them.
+function warmRenderedAvatars() {
+  if (!navigator.onLine || !state.user || !navigator.serviceWorker?.controller) return;
+  const urls = new Set();
+  const add = raw => {
+    if (!raw || urls.size >= 50) return;
+    try {
+      const u = new URL(raw, location.origin);
+      if (u.origin === location.origin && u.pathname.startsWith('/uploads/profiles/')) urls.add(u.href);
+    } catch { /* ignore invalid URL */ }
+  };
+  add(state.user.avatarUrl);
+  for (const img of document.querySelectorAll('img.avatar-image[src]')) add(img.getAttribute('src'));
+  if (urls.size) navigator.serviceWorker.controller.postMessage({ type: 'CACHE_AVATARS', urls: [...urls] });
 }
 
 router.onRoute(async route => {
@@ -190,7 +208,7 @@ async function start() {
     if (!earlyTailKey && peek.page === 'chat' && peek.lobby) snapshot.prefetchTail(lobby()?.id);
     hub.connect();
     // Wait until the first sync finishes so worker install fetches do not delay bootstrap or openRoom.
-    hub.firstSync().then(registerWorker);
+    hub.firstSync().then(registerWorker).then(warmRenderedAvatars);
     // Written without a store function, the one such write in the client: no page is mounted yet, and changed('drafts')
     // would only make snapshot.js store the same drafts again. Guard with state.user in case hub.connect() signed out
     // while the reads ran.

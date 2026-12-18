@@ -295,17 +295,23 @@ var uploadsRoot = uploads.Root;
 var profilesRoot = uploads.Profiles;
 Directory.CreateDirectory(profilesRoot); // PhysicalFileProvider throws if the root is missing
 
-// Profile pictures live at a STABLE path (/uploads/profiles/{userId}.webp) that's overwritten when
-// the avatar changes, so they must NOT be immutable. The stored URL carries ?v=<upload time>, so a new
-// picture is a new URL for every client (ImageService). The short max-age covers a client that still
-// holds the old URL.
+// Profile pictures keep one path on disk (/uploads/profiles/{userId}.webp) that is overwritten on upload,
+// while the stored URL carries ?v=<upload time> so each upload gets a new URL (ImageService).
+// Versioned URLs are safe as immutable in HTTP caches. Legacy unversioned URLs keep a short max-age
+// with stale-while-revalidate so warm loads do not block on a 304 round trip.
 // Registered before the general /uploads handler so it wins for the profiles subtree.
 app.UseStaticFiles(new StaticFileOptions
 {
     FileProvider = new PhysicalFileProvider(profilesRoot),
     RequestPath = "/uploads/profiles",
     OnPrepareResponse = ctx =>
-        ctx.Context.Response.Headers.CacheControl = "public, max-age=300"
+    {
+        var hasVersion = !string.IsNullOrEmpty(ctx.Context.Request.Query["v"].ToString());
+        ctx.Context.Response.Headers.CacheControl = hasVersion
+            ? "public, max-age=31536000, immutable"
+            : "public, max-age=300, stale-while-revalidate=604800";
+        ctx.Context.Response.Headers.XContentTypeOptions = "nosniff";
+    }
 });
 
 // Everything else under /uploads (pictures and videos, their thumbnails and posters, gif/webp, voice messages) is

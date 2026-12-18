@@ -80,11 +80,19 @@ export function mountDebugInfo(page) {
       if (navigator.storage?.estimate) { const est = await navigator.storage.estimate(); $('.cache-estimate-row').hidden = false; $('.cache-estimate').textContent = `${size(est.usage ?? 0)} of ${size(est.quota ?? 0)}`; }
       replace($('.cache-groups'), groups.map(g => {
         const node = clone('t-cache-group');
-        node.querySelector('.cache-group-name').textContent = g.name.startsWith('yap-media') ? 'Media — saved chat attachments' : g.name.startsWith('yap-shell') ? 'App — offline interface' : g.name.startsWith('yap-emoji') ? 'Emoji — downloaded artwork' : g.name;
+        node.querySelector('.cache-group-name').textContent = g.name.startsWith('yap-media') ? 'Media — saved chat attachments' : g.name.startsWith('yap-avatars') ? 'Avatars - saved profile pictures' : g.name.startsWith('yap-shell') ? 'App — offline interface' : g.name.startsWith('yap-emoji') ? 'Emoji — downloaded artwork' : g.name;
         node.querySelector('.cache-group-meta').textContent = `${g.count === 1 ? '1 file' : `${g.count} files`} · ${size(g.bytes)}`;
         const list = node.querySelector('.cache-entry-list');
         replace(list, g.entries.length ? g.entries.map(e => el('div', { class: 'cache-entry', title: e.url }, el('span', { class: 'cache-entry-name' }, e.url.split('/').pop() || e.url), el('span', { class: 'cache-entry-size' }, size(e.bytes)))) : [el('span', { class: 'form-hint' }, 'Empty')]);
-        if (g.name.startsWith('yap-media') && g.count) { const clear = node.querySelector('.cache-clear'); clear.hidden = false; clear.addEventListener('click', async () => { await caches.delete(g.name); cacheReport(); }); }
+        if ((g.name.startsWith('yap-media') || g.name.startsWith('yap-avatars')) && g.count) {
+          const clear = node.querySelector('.cache-clear');
+          clear.hidden = false;
+          clear.addEventListener('click', async () => {
+            await caches.delete(g.name);
+            navigator.serviceWorker?.controller?.postMessage({ type: 'CLEAR_CACHE', prefixes: [g.name] });
+            cacheReport();
+          });
+        }
         return node;
       }));
       note.hidden = true; report.hidden = false;

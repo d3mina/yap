@@ -1,4 +1,4 @@
-// The service worker: the shell from the device, the emoji and media caches, push and notification taps
+// The service worker: the shell from the device, the emoji, media, and avatar caches, push and notification taps
 // (offline.md, offline-design-notes.md). It never serves the API from a cache and never reloads a page.
 //
 // The server writes this file out with the build stamp, the list of shell files and the client routes
@@ -6,9 +6,9 @@
 // deletes the old ones at activate. The shell and its files are cache-first (OF-18): a page runs the build its
 // worker installed, with no round trip before the paint, and the new-version strip asks for a reload when the server
 // has a newer build (SH-20). Every shell file uses a per-file content hash (?v=). The install handler copies
-// unchanged entries from prior shell caches and fetches only changed files. Emoji images and content-addressed media
-// are cache-first too: their names never change meaning. The browser fetches this file on registration and installs
-// it when a byte changes.
+// unchanged entries from prior shell caches and fetches only changed files. Emoji images, versioned profile pictures,
+// and content-addressed media are cache-first too: their URLs never change meaning. The browser fetches this file on
+// registration and installs it when a byte changes.
 
 const BUILD = '{{build}}';
 const SHELL_CACHE = `yap-shell-${BUILD}`;
@@ -19,6 +19,9 @@ const SHELL_CACHE = `yap-shell-${BUILD}`;
 // (performance-notes.md, "Media"). The caches of earlier builds (yap-emoji-v1, yap-emoji-picker-v1) go at activate.
 const EMOJI_CACHE = 'yap-emoji-v2';
 const MEDIA_CACHE = 'yap-media-v1';
+// Keep profile pictures in their own small cache so cold opens on WebKit do not open the large media cache
+// just to paint avatars, and so version pruning scans only avatar keys.
+const AVATAR_CACHE = 'yap-avatars-v1';
 
 // Widen and auto-clear the resource timing buffer so install precaching (~80 files) does not drop page fetch entries.
 self.performance?.setResourceTimingBufferSize?.(1000);
@@ -102,7 +105,7 @@ async function precache() {
 
 self.addEventListener('activate', event => {
     event.waitUntil(caches.keys()
-        .then(names => Promise.all(names.filter(n => ![SHELL_CACHE, EMOJI_CACHE, MEDIA_CACHE].includes(n)).map(n => caches.delete(n))))
+        .then(names => Promise.all(names.filter(n => ![SHELL_CACHE, EMOJI_CACHE, MEDIA_CACHE, AVATAR_CACHE].includes(n)).map(n => caches.delete(n))))
         .then(() => self.clients.claim()));
 });
 
@@ -137,19 +140,26 @@ self.addEventListener('fetch', event => {
     }
     if (isShellAsset(url.pathname)) { event.respondWith(cacheFirst(request, SHELL_CACHE, event.clientId)); return; }
     if (EMOJI_PATHS.some(p => url.pathname.startsWith(p))) { event.respondWith(rememberedFirst(request, event.clientId)); return; }
-    // Content-addressed media. Profile pictures keep a stable URL and are left to the HTTP cache; range
-    // requests cannot be served from the Cache API.
-    if (MEDIA_PATHS.some(p => url.pathname.startsWith(p)) && !url.pathname.startsWith('/uploads/profiles/') && !request.headers.has('range')) {
+    // Profile pictures carry ?v=<upload ms> on each upload (ImageService). Serve them cache-first from
+    // AVATAR_CACHE with worker memory reuse, and delete older versions for the same user file on a miss.
+    if (url.pathname.startsWith('/uploads/profiles/') && !request.headers.has('range')) {
+        event.respondWith(avatarFirst(request, event.clientId, p => event.waitUntil(p)));
+        return;
+    }
+    // Content-addressed media; range requests cannot be served from the Cache API.
+    if (MEDIA_PATHS.some(p => url.pathname.startsWith(p)) && !request.headers.has('range')) {
         event.respondWith(cacheFirst(request, MEDIA_CACHE, event.clientId));
     }
 });
 
-// Answer build and load-stats queries from client pages, and honor explicit activation requests.
+// Answer build, load-stats, cache-clear, avatar-warmup, and activation messages from client pages.
 self.addEventListener('message', event => {
     const type = event.data?.type;
     if (type === 'GET_BUILD') event.ports?.[0]?.postMessage(BUILD);
     else if (type === 'LOAD_STATS') event.ports?.[0]?.postMessage(buildLoadStats(event.source?.id));
     else if (type === 'SKIP_WAITING') self.skipWaiting();
+    else if (type === 'CLEAR_CACHE') clearWorkerCaches(event.data?.prefixes);
+    else if (type === 'CACHE_AVATARS') event.waitUntil(warmAvatars(event.data?.urls));
 });
 
 async function trackedFetch(clientId, request, nav = false) {
@@ -343,6 +353,108 @@ function rememberedFirst(request, clientId = '') {
         remembered.delete(request.url);
         return Response.error();
     });
+}
+
+// Keep profile pictures in worker memory for the life of the worker so repeated timeline rows read Cache Storage once.
+// Bump avatarGeneration on sign-out or cache clear so an in-flight fetch from before the clear never repopulates the cache.
+const rememberedAvatars = new Map();   // url -> Promise<{ status, headers, body } | null>
+const REMEMBER_AVATARS_MAX = 200;
+let avatarGeneration = 0;
+
+function clearWorkerCaches(prefixes) {
+    const list = Array.isArray(prefixes) ? prefixes.filter(p => typeof p === 'string' && p.length > 0) : [];
+    for (const name of [...opened.keys()]) {
+        if (list.some(p => name.startsWith(p))) opened.delete(name);
+    }
+    if (list.some(p => AVATAR_CACHE.startsWith(p))) {
+        avatarGeneration++;
+        rememberedAvatars.clear();
+    }
+}
+
+function avatarFirst(request, clientId = '', waitUntil = null) {
+    if (!rememberedAvatars.has(request.url)) {
+        if (rememberedAvatars.size >= REMEMBER_AVATARS_MAX) rememberedAvatars.clear();
+        rememberedAvatars.set(request.url, loadAvatar(request, clientId, waitUntil));
+    }
+    const entry = rememberedAvatars.get(request.url);
+    return entry.then(answer => {
+        if (answer) return new Response(answer.body, { status: answer.status, headers: answer.headers });
+        // Only remove this exact entry so a cancelled fetch from an earlier generation never deletes a newer one.
+        if (rememberedAvatars.get(request.url) === entry) rememberedAvatars.delete(request.url);
+        return Response.error();
+    });
+}
+
+async function loadAvatar(request, clientId, waitUntil) {
+    const gen = avatarGeneration;
+    const url = new URL(request.url);
+    let cache = null;
+    let cached = null;
+    try {
+        cache = await open(AVATAR_CACHE);
+        cached = await cache.match(request.url);
+    } catch {
+        // Recover if Cache Storage was cleared externally or is unavailable in this browsing mode.
+        opened.delete(AVATAR_CACHE);
+        try { cache = await open(AVATAR_CACHE); } catch { cache = null; }
+    }
+    if (cached && cached.ok && cached.type !== 'opaque') {
+        const body = await cached.arrayBuffer();
+        return gen === avatarGeneration ? { status: cached.status, headers: [...cached.headers], body } : null;
+    }
+    try {
+        const response = await trackedFetch(clientId, request);
+        if (response.status !== 200 || response.type === 'opaque') return null;
+        const copy = cache ? response.clone() : null;
+        const body = await response.arrayBuffer();
+        if (gen !== avatarGeneration) return null;
+        if (cache && copy) {
+            const persist = cache.put(request.url, copy)
+                .then(() => pruneOldAvatarVersions(cache, url, gen))
+                .catch(() => {});
+            waitUntil?.(persist);
+        }
+        for (const key of rememberedAvatars.keys()) {
+            if (key !== request.url && new URL(key).pathname === url.pathname) rememberedAvatars.delete(key);
+        }
+        return { status: response.status, headers: [...response.headers], body };
+    } catch {
+        return null;
+    }
+}
+
+async function pruneOldAvatarVersions(cache, currentUrl, gen) {
+    if (gen !== avatarGeneration) return;
+    const keys = await cache.keys();
+    if (gen !== avatarGeneration) return;
+    await Promise.all(keys
+        .filter(req => {
+            const u = new URL(req.url);
+            return u.pathname === currentUrl.pathname && req.url !== currentUrl.href;
+        })
+        .map(req => cache.delete(req)));
+}
+
+// Seed AVATAR_CACHE with a bounded set of profile picture URLs after first worker activation so an offline
+// reload on the next visit shows avatars already painted during the initial uncontrolled load.
+async function warmAvatars(urls) {
+    if (!Array.isArray(urls) || !urls.length) return;
+    const unique = [];
+    const seen = new Set();
+    for (const raw of urls) {
+        if (unique.length >= 50 || typeof raw !== 'string') continue;
+        try {
+            const u = new URL(raw, self.location.origin);
+            if (u.origin === self.location.origin && u.pathname.startsWith('/uploads/profiles/') && !seen.has(u.href)) {
+                seen.add(u.href);
+                unique.push(u.href);
+            }
+        } catch { /* ignore invalid URL */ }
+    }
+    const pending = [];
+    await Promise.allSettled(unique.map(href => avatarFirst(new Request(href), '', p => pending.push(p))));
+    await Promise.allSettled(pending);
 }
 
 // ---- push (NT-23 to NT-29) ----

@@ -48,12 +48,14 @@ const NOTICE_KEY = 'yap.signInNotice';
 let notice = null;
 export const signInNotice = () => { try { return notice ?? sessionStorage.getItem(NOTICE_KEY); } catch { return notice; } };
 const setNotice = value => { notice = value; try { if (value) sessionStorage.setItem(NOTICE_KEY, value); else sessionStorage.removeItem(NOTICE_KEY); } catch {} };
-// The pictures and videos of the account's conversations, which the worker keeps for reading offline (GEN-05, OF-16).
-// The name is the worker's MEDIA_CACHE without its version, as in the DEBUG INFO card. The emoji images and the
-// app's own files stay: they belong to no account. `caches` is missing outside a secure context.
+// The pictures, videos, and profile pictures that the worker keeps for reading offline (GEN-05, OF-16).
+// The prefixes match MEDIA_CACHE and AVATAR_CACHE in service-worker.js and DEBUG INFO.
+// The emoji images and the app shell stay because they belong to no account. `caches` is missing outside a secure context.
 function clearMedia() {
+  const prefixes = ['yap-media', 'yap-avatars'];
   return globalThis.caches?.keys()
-    .then(names => Promise.all(names.filter(n => n.startsWith('yap-media')).map(n => caches.delete(n))))
+    .then(names => Promise.all(names.filter(n => prefixes.some(p => n.startsWith(p))).map(n => caches.delete(n))))
+    .then(() => navigator.serviceWorker?.controller?.postMessage({ type: 'CLEAR_CACHE', prefixes }))
     .catch(() => {});
 }
 
